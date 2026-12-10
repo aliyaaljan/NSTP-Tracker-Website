@@ -1638,18 +1638,33 @@ $function$;
 -- voided/open sessions) had drifted from this file. This version restores the
 -- columns the facilitator My Students page actually consumes (enrollment_id,
 -- is_student_leader, completion_percentage, section_geofence_id, and the full
--- session object incl. statusId/status/isFlagged/flagReasons/locations/geofence)
--- while keeping this file's already-correct guard, code-based lookups, and
--- class_label() section naming.
--- create or replace cannot change a return type, so the avatar_url column
--- added 2026-07-12 requires a drop before recreating.
+-- session object incl. statusId/status/isFlagged/flagReasons/locations/geofence).
+--
+-- Rebuilt 2026-12-10 (Concern 1, Step 4). Live had drifted again (a hand-applied
+-- older copy: no auth guard, anon-executable, no pinned search_path, hardcoded
+-- lookup UUIDs, student_email but no student_avatar_url); this file had the guard
+-- but not student_email. Now:
+--   • guard + pinned search_path + code-based lookups; EXECUTE for authenticated only
+--   • returns BOTH student_email and student_avatar_url (the page uses both)
+--   • section_name = the bare course code (e.g. "NSTP 2 CWTS"), as live showed —
+--     Charles's decision 2026-12-10: My Students' CSV export calls this column
+--     "Course Code" and names the file after it, so class_label() is not used here
+--   • sessions are built from attendance_session_details(), keeping every key the
+--     page reads (id, date, timeIn, timeOut, hours, statusId, status, isFlagged,
+--     flagReasons, locations, geofence) and adding voidReason, resolutionNote,
+--     timeInDetail, timeOutDetail and sites. The three detail keys are passed
+--     through in attendance_session_details' own (snake_case) shape — TS types in
+--     lib/attendance/session-detail.ts. Staff data (device ids, IPs, scanner): this
+--     RPC is facilitator/admin-only (guard above).
+-- create or replace cannot change a return type, so adding a column requires a
+-- drop before recreating.
 drop function if exists public.get_my_students(uuid);
 
 create or replace function public.get_my_students(p_adviser_user_id uuid)
 returns table(
   section_id uuid, section_name text, enrollment_id uuid, student_name text,
   student_avatar_url text,
-  is_student_leader boolean, student_number text, sais_id numeric,
+  is_student_leader boolean, student_number text, student_email text, sais_id numeric,
   section_geofence_id uuid, site_location text, program text, classification text,
   status text, hours_logged numeric, total_hours integer,
   completion_percentage numeric, sessions jsonb
@@ -1657,14 +1672,10 @@ returns table(
 language plpgsql stable security definer
 set search_path = public, pg_temp
 as $function$
-declare
-  v_adviser_name text;
 begin
   if not (p_adviser_user_id = auth.uid() or public.app_is_admin()) then
     raise exception 'not authorized to read this adviser''s students';
   end if;
-
-  select full_name into v_adviser_name from app_user where app_user_id = p_adviser_user_id;
 
   return query
   with student_minutes as (
@@ -1682,82 +1693,16 @@ begin
             select enrollment_status_id from enrollment_status where code = 'active'
           )
     group by e.enrollment_id
-  ),
-  student_sessions as (
-    select
-      att.enrollment_id,
-      coalesce(
-        jsonb_agg(
-          jsonb_build_object(
-            'id',       att.attendance_session_id,
-            'date',     to_char(att.started_at at time zone 'Asia/Manila', 'Mon DD, YYYY'),
-            'timeIn',   to_char(att.started_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-            'timeOut',  to_char(att.ended_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-            'hours',    round(att.duration_minute / 60.0, 2),
-            'statusId', att.attendance_session_status_id,
-            'status',   atts.code,
-            'isFlagged', att.is_flagged,
-            'flagReasons', att.flag_reasons,
-            'locations', (
-              select coalesce(
-                jsonb_agg(
-                  jsonb_build_object(
-                    'eventType',     et.code,
-                    'eventSource',   src.code,
-                    'recordedBy',    recorder.full_name,
-                    'recordedAt',    to_char(evt.effective_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-                    'generatedLat',  evt.generated_latitude,
-                    'generatedLong', evt.generated_longitude,
-                    'scanLat',       evt.scan_latitude,
-                    'scanLong',      evt.scan_longitude
-                  )
-                  order by et.code
-                ),
-                '[]'::jsonb
-              )
-              from attendance_event evt
-              join attendance_event_type et
-                on et.attendance_event_type_id = evt.attendance_event_type_id
-              left join attendance_event_source src
-                on src.attendance_event_source_id = evt.attendance_event_source_id
-              left join app_user recorder
-                on recorder.app_user_id = evt.recorded_by_user_id
-              where evt.attendance_session_id = att.attendance_session_id
-            ),
-            'geofence', (
-              select coalesce(
-                jsonb_agg(
-                  jsonb_build_object(
-                    'label', g.label,
-                    'centerLat', g.center_latitude,
-                    'centerLong', g.center_longitude,
-                    'radius', g.radius_meter
-                  )
-                ),
-                '[]'::jsonb
-              )
-              from enrollment e2
-              left join section_geofence g on g.section_geofence_id = e2.assigned_geofence_id
-              where e2.enrollment_id = att.enrollment_id
-            )
-          )
-          order by att.started_at
-        ),
-        '[]'::jsonb
-      ) as sessions
-    from attendance_session att
-    join attendance_session_status atts
-      on atts.attendance_session_status_id = att.attendance_session_status_id
-    group by att.enrollment_id
   )
   select
     s.section_id,
-    public.class_label(s.course_code, v_adviser_name, t.school_year) as section_name,
+    s.course_code as section_name,
     e.enrollment_id as enrollment_id,
     u.full_name as student_name,
     u.avatar_url as student_avatar_url,
     e.is_student_leader as is_student_leader,
     u.student_number as student_number,
+    u.email::text as student_email,
     u.sais_id::numeric as sais_id,
     g.section_geofence_id as section_geofence_id,
     g.label as site_location,
@@ -1771,12 +1716,80 @@ begin
     round(coalesce(sm.total_minutes, 0) / 60.0, 2) as hours_logged,
     s.required_hour_total as total_hours,
     least(round((coalesce(sm.total_minutes, 0) / 60.0) / nullif(s.required_hour_total, 0) * 100, 2), 100) as completion_percentage,
-    coalesce(ss.sessions, '[]'::jsonb) as sessions
+    ss.sessions
   from section s
     join term t on t.term_id = s.term_id
     join enrollment e on e.section_id = s.section_id
     left join student_minutes sm on sm.enrollment_id = e.enrollment_id
-    left join student_sessions ss on ss.enrollment_id = e.enrollment_id
+    cross join lateral (
+      -- One element per session, oldest first (attendance_session_details' order).
+      select coalesce(jsonb_agg(
+               jsonb_build_object(
+                 'id',          d->'session_id',
+                 'date',        to_char(a.started_at at time zone 'Asia/Manila', 'Mon DD, YYYY'),
+                 'timeIn',      to_char(a.started_at at time zone 'Asia/Manila', 'HH12:MI AM'),
+                 'timeOut',     to_char(a.ended_at   at time zone 'Asia/Manila', 'HH12:MI AM'),
+                 'hours',       d->'hours',
+                 'statusId',    d->'status_id',
+                 'status',      d->'status',
+                 'isFlagged',   d->'is_flagged',
+                 'flagReasons', d->'flag_reasons',
+                 -- Legacy: every event's raw GPS, read by components/shared/Map.tsx.
+                 'locations', (
+                   select coalesce(
+                     jsonb_agg(
+                       jsonb_build_object(
+                         'eventType',     et.code,
+                         'eventSource',   src.code,
+                         'recordedBy',    recorder.full_name,
+                         'recordedAt',    to_char(evt.effective_at at time zone 'Asia/Manila', 'HH12:MI AM'),
+                         'generatedLat',  evt.generated_latitude,
+                         'generatedLong', evt.generated_longitude,
+                         'scanLat',       evt.scan_latitude,
+                         'scanLong',      evt.scan_longitude
+                       )
+                       order by et.code
+                     ),
+                     '[]'::jsonb
+                   )
+                   from attendance_event evt
+                   join attendance_event_type et
+                     on et.attendance_event_type_id = evt.attendance_event_type_id
+                   left join attendance_event_source src
+                     on src.attendance_event_source_id = evt.attendance_event_source_id
+                   left join app_user recorder
+                     on recorder.app_user_id = evt.recorded_by_user_id
+                   where evt.attendance_session_id = a.attendance_session_id
+                 ),
+                 -- Legacy: the student's assigned site, read by components/shared/Map.tsx.
+                 'geofence', (
+                   select coalesce(
+                     jsonb_agg(
+                       jsonb_build_object(
+                         'label', ag.label,
+                         'centerLat', ag.center_latitude,
+                         'centerLong', ag.center_longitude,
+                         'radius', ag.radius_meter
+                       )
+                     ),
+                     '[]'::jsonb
+                   )
+                   from enrollment e2
+                   left join section_geofence ag on ag.section_geofence_id = e2.assigned_geofence_id
+                   where e2.enrollment_id = e.enrollment_id
+                 ),
+                 'voidReason',     d->'void_reason',
+                 'resolutionNote', d->'resolution_note',
+                 'timeInDetail',   d->'time_in',
+                 'timeOutDetail',  d->'time_out',
+                 'sites',          d->'sites'
+               )
+               order by x.ord
+             ), '[]'::jsonb) as sessions
+      from jsonb_array_elements(public.attendance_session_details(e.enrollment_id))
+             with ordinality as x(d, ord)
+      join attendance_session a on a.attendance_session_id = (x.d->>'session_id')::uuid
+    ) ss
     join app_user u on u.app_user_id = e.student_user_id
     left join section_geofence g on g.section_geofence_id = e.assigned_geofence_id
     left join program p on p.program_id = e.program_id
