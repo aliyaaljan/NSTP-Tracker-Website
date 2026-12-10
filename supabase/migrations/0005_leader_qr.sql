@@ -96,6 +96,245 @@ revoke execute on function public.haversine_m(numeric,numeric,numeric,numeric) f
 revoke execute on function public.haversine_m(numeric,numeric,numeric,numeric) from anon;
 grant  execute on function public.haversine_m(numeric,numeric,numeric,numeric) to authenticated;
 
+-- site_proximity — how far a GPS point is from a class's active sites
+-- (section_geofence rows). Shared by the attendance RPCs' off-site checks and
+-- by attendance_session_details() for display, so "On site" / "~X m away from
+-- {site}" is computed once, the same way, everywhere.
+--
+--   on_site            — the point is inside at least one active site's radius
+--   distance_outside_m — 0 when on site; otherwise (center distance − radius) to
+--                        the nearest site's EDGE, rounded to 10 m, minimum 10
+--                        (so an off-site point never reads "~0 m away")
+--   nearest_label      — the site the point is in (nearest center among the sites
+--                        containing it) or, when off site, the site whose edge is
+--                        nearest
+--   site_count         — number of active sites; 0 → no judgment (on_site,
+--                        distance_outside_m and nearest_label are all null)
+--
+-- Returns NULL when lat or lng is null (no GPS → nothing to judge).
+-- Logic lifted from R5 in record_self_time_out (inside = dist <= radius_meter).
+create or replace function public.site_proximity(
+  p_section_id uuid, p_lat numeric, p_lng numeric
+) returns jsonb
+language sql stable
+set search_path = public, pg_temp as $$
+  select case
+    when p_lat is null or p_lng is null then null
+    else (
+      select case
+        when count(*) = 0 then jsonb_build_object(
+          'on_site',            null,
+          'distance_outside_m', null,
+          'nearest_label',      null,
+          'site_count',         0)
+        else jsonb_build_object(
+          'on_site',            bool_or(g.inside),
+          'distance_outside_m', case when bool_or(g.inside) then 0
+                                     else greatest(10, round(min(g.dist_m - g.radius_meter) / 10) * 10)::int
+                                end,
+          'nearest_label',      (array_agg(g.label order by g.inside desc,
+                                                            case when g.inside then g.dist_m
+                                                                 else g.dist_m - g.radius_meter end,
+                                                            g.section_geofence_id))[1],
+          'site_count',         count(*))
+      end
+      from (
+        select sg.section_geofence_id,
+               coalesce(sg.label, 'site') as label,
+               sg.radius_meter,
+               d.dist_m,
+               d.dist_m <= sg.radius_meter as inside
+        from   public.section_geofence sg
+        cross join lateral (
+          select public.haversine_m(sg.center_latitude, sg.center_longitude, p_lat, p_lng) as dist_m
+        ) d
+        where  sg.section_id = p_section_id
+          and  sg.is_active
+      ) g
+    )
+  end;
+$$;
+
+revoke execute on function public.site_proximity(uuid, numeric, numeric) from public;
+revoke execute on function public.site_proximity(uuid, numeric, numeric) from anon;
+revoke execute on function public.site_proximity(uuid, numeric, numeric) from authenticated;
+
+-- attendance_session_details — every session of one enrollment, with the full
+-- time-in / time-out picture, as a jsonb array ordered by started_at. The single
+-- source the facilitator, student and admin session views are built from.
+--
+-- Unfiltered staff data (device ids, IPs, flag meta, scanner details): callers
+-- that serve students MUST strip it first (toStudentView in TS). Hence no grant
+-- to anon/authenticated — only the service role and security-definer RPCs call it.
+--
+-- Per session:
+--   session_id, date (Asia/Manila YYYY-MM-DD), started_at, ended_at,
+--   duration_minute, hours, status (code), status_id, is_flagged, flag_reasons,
+--   void_reason, resolution_note, time_in, time_out, sites
+--
+-- time_in / time_out (same shape; time_out is null while the session has no end):
+--   at          — the session's started_at / ended_at (what counts, incl. corrections)
+--   event_at    — when the original time-in / time-out event happened (null if none)
+--   source      — event source code (qr_scan / self_leader / self_student /
+--                 adviser_manual …). Sessions without a time-in/out event (manual
+--                 adds, voided sessions later given an end time) fall back to the
+--                 first (time_in) / latest (time_out) correction event's source.
+--   recorded_by — full name of whoever recorded it (the scanner for QR time-ins)
+--   lat, lng, accuracy_m, proximity (site_proximity), device {type, browser, os,
+--   device_id, ip_address} — the STUDENT'S OWN phone: generated_* for QR time-ins,
+--   scan_* / scanner_* for self time-ins and time-outs (self_leader/self_student)
+--   scanner     — {lat, lng, accuracy_m, device} of the scanning phone; null for
+--                 self-recorded events and events without scanner data
+--
+-- sites: all active sites of the enrollment's class (site_id, label, lat, lng, radius_m).
+create or replace function public.attendance_session_details(p_enrollment_id uuid)
+returns jsonb
+language sql stable
+set search_path = public, pg_temp as $$
+  with enr as (
+    select e.section_id
+    from   public.enrollment e
+    where  e.enrollment_id = p_enrollment_id
+  ),
+  site_list as (
+    select coalesce(jsonb_agg(jsonb_build_object(
+             'site_id',  g.section_geofence_id,
+             'label',    g.label,
+             'lat',      g.center_latitude,
+             'lng',      g.center_longitude,
+             'radius_m', g.radius_meter)
+           order by g.label, g.section_geofence_id), '[]'::jsonb) as sites
+    from   enr
+    join   public.section_geofence g on g.section_id = enr.section_id and g.is_active
+  ),
+  ev as (
+    -- One time_in and one time_out event per session (live data never has more;
+    -- the earliest-recorded wins if that ever changes).
+    select distinct on (ae.attendance_session_id, et.code)
+           ae.attendance_session_id,
+           et.code as type_code,
+           jsonb_build_object(
+             'event_at',    ae.effective_at,
+             'source',      src.code,
+             'recorded_by', rb.full_name,
+             'lat',         o.lat,
+             'lng',         o.lng,
+             'accuracy_m',  o.acc,
+             'proximity',   public.site_proximity((select section_id from enr), o.lat, o.lng),
+             'device',      case when coalesce(o.devtype, o.browser, o.os, o.device_id, host(o.ip)) is null
+                                 then null
+                                 else jsonb_build_object(
+                                   'type',       o.devtype,
+                                   'browser',    o.browser,
+                                   'os',         o.os,
+                                   'device_id',  o.device_id,
+                                   'ip_address', host(o.ip))
+                            end,
+             'scanner',     case when k.is_self
+                                   or coalesce(ae.scan_latitude::text, ae.scan_longitude::text,
+                                               ae.scanner_device_type, ae.scanner_browser, ae.scanner_os,
+                                               ae.scanner_device_id, host(ae.scanner_ip_address)) is null
+                                 then null
+                                 else jsonb_build_object(
+                                   'lat',        ae.scan_latitude,
+                                   'lng',        ae.scan_longitude,
+                                   'accuracy_m', ae.scan_accuracy_meter,
+                                   'device',     case when coalesce(ae.scanner_device_type, ae.scanner_browser,
+                                                                    ae.scanner_os, ae.scanner_device_id,
+                                                                    host(ae.scanner_ip_address)) is null
+                                                      then null
+                                                      else jsonb_build_object(
+                                                        'type',       ae.scanner_device_type,
+                                                        'browser',    ae.scanner_browser,
+                                                        'os',         ae.scanner_os,
+                                                        'device_id',  ae.scanner_device_id,
+                                                        'ip_address', host(ae.scanner_ip_address))
+                                                 end)
+                            end
+           ) as obj
+    from   public.attendance_session a
+    join   public.attendance_event      ae  on ae.attendance_session_id     = a.attendance_session_id
+    join   public.attendance_event_type et  on et.attendance_event_type_id  = ae.attendance_event_type_id
+    left join public.attendance_event_source src on src.attendance_event_source_id = ae.attendance_event_source_id
+    left join public.app_user rb on rb.app_user_id = ae.recorded_by_user_id
+    cross join lateral (
+      select coalesce(src.code in ('self_leader', 'self_student'), false) as is_self
+    ) k
+    cross join lateral (
+      -- The student's own phone: QR time-ins store it in generated_*; self
+      -- time-ins/outs store the actor's (= the student's) phone in scan_*.
+      select case when k.is_self then ae.scan_latitude       else ae.generated_latitude       end as lat,
+             case when k.is_self then ae.scan_longitude      else ae.generated_longitude      end as lng,
+             case when k.is_self then ae.scan_accuracy_meter else ae.generated_accuracy_meter end as acc,
+             case when k.is_self then ae.scanner_device_type else ae.generated_device_type    end as devtype,
+             case when k.is_self then ae.scanner_browser     else ae.generated_browser        end as browser,
+             case when k.is_self then ae.scanner_os          else ae.generated_os             end as os,
+             case when k.is_self then ae.scanner_device_id   else ae.generated_device_id      end as device_id,
+             case when k.is_self then ae.scanner_ip_address  else ae.generated_ip_address     end as ip
+    ) o
+    where  a.enrollment_id = p_enrollment_id
+      and  et.code in ('time_in', 'time_out')
+    order by ae.attendance_session_id, et.code, ae.recorded_at, ae.attendance_event_id
+  ),
+  corr as (
+    -- Fallback source/recorder for sessions with no time-in/out event of their own.
+    select ae.attendance_session_id,
+           (array_agg(jsonb_build_object('source', src.code, 'recorded_by', rb.full_name)
+                      order by ae.recorded_at asc,  ae.attendance_event_id))[1] as first_corr,
+           (array_agg(jsonb_build_object('source', src.code, 'recorded_by', rb.full_name)
+                      order by ae.recorded_at desc, ae.attendance_event_id))[1] as last_corr
+    from   public.attendance_session a
+    join   public.attendance_event      ae on ae.attendance_session_id    = a.attendance_session_id
+    join   public.attendance_event_type et on et.attendance_event_type_id = ae.attendance_event_type_id
+    left join public.attendance_event_source src on src.attendance_event_source_id = ae.attendance_event_source_id
+    left join public.app_user rb on rb.app_user_id = ae.recorded_by_user_id
+    where  a.enrollment_id = p_enrollment_id
+      and  et.code = 'correction'
+    group by ae.attendance_session_id
+  ),
+  blank as (
+    select jsonb_build_object(
+             'event_at', null, 'source', null, 'recorded_by', null,
+             'lat', null, 'lng', null, 'accuracy_m', null,
+             'proximity', null, 'device', null, 'scanner', null) as obj
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'session_id',      a.attendance_session_id,
+           'date',            to_char(a.started_at at time zone 'Asia/Manila', 'YYYY-MM-DD'),
+           'started_at',      a.started_at,
+           'ended_at',        a.ended_at,
+           'duration_minute', a.duration_minute,
+           'hours',           round(a.duration_minute / 60.0, 2),
+           'status',          st.code,
+           'status_id',       a.attendance_session_status_id,
+           'is_flagged',      a.is_flagged,
+           'flag_reasons',    a.flag_reasons,
+           'void_reason',     a.void_reason,
+           'resolution_note', a.resolution_note,
+           'time_in',  case when a.started_at is null and ti.obj is null then null
+                            else jsonb_build_object('at', a.started_at)
+                                 || coalesce(ti.obj, b.obj || coalesce(c.first_corr, '{}'::jsonb))
+                       end,
+           'time_out', case when a.ended_at is null and tout.obj is null then null
+                            else jsonb_build_object('at', a.ended_at)
+                                 || coalesce(tout.obj, b.obj || coalesce(c.last_corr, '{}'::jsonb))
+                       end,
+           'sites',           sl.sites
+         ) order by a.started_at, a.attendance_session_id), '[]'::jsonb)
+  from   public.attendance_session a
+  join   public.attendance_session_status st on st.attendance_session_status_id = a.attendance_session_status_id
+  cross join site_list sl
+  cross join blank b
+  left join ev   ti   on ti.attendance_session_id   = a.attendance_session_id and ti.type_code   = 'time_in'
+  left join ev   tout on tout.attendance_session_id = a.attendance_session_id and tout.type_code = 'time_out'
+  left join corr c    on c.attendance_session_id    = a.attendance_session_id
+  where  a.enrollment_id = p_enrollment_id;
+$$;
+
+revoke execute on function public.attendance_session_details(uuid) from public;
+revoke execute on function public.attendance_session_details(uuid) from anon;
+revoke execute on function public.attendance_session_details(uuid) from authenticated;
+
 -- ============================================================
 -- 3. get_leader_section_dashboard() → table
 --    Roster + progress stats for the caller's led section.
