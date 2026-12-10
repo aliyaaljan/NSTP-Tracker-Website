@@ -530,6 +530,10 @@ grant  execute on function public.get_leader_section_dashboard() to authenticate
 --    p_scan_meta carries the scanner's. The off-site time-in check
 --    (offsite_time_in) judges the student's own QR-generation GPS against
 --    their site via site_proximity().
+--    Location is required (Concern 1, Decision 2): no scanner GPS →
+--    'location required'; no student QR-generation GPS → 'qr location missing'.
+--    Both refuse the scan (the raise rolls back the nonce consume); no flag is
+--    created for a missing location.
 -- ============================================================
 drop function if exists public.record_attendance_scan(uuid, text, uuid, jsonb, jsonb);
 
@@ -612,6 +616,11 @@ begin
     raise exception 'not authorised to scan for this section';
   end if;
 
+  -- Location is required: refuse a scan without the scanner's GPS.
+  if (p_scan_meta->>'latitude') is null or (p_scan_meta->>'longitude') is null then
+    raise exception 'location required';
+  end if;
+
   select u.full_name into v_student_name
   from   public.app_user u
   where  u.app_user_id = v_student_user;
@@ -660,6 +669,12 @@ begin
   v_scan_lat    := (p_scan_meta->>'latitude')::numeric;
   v_scan_lng    := (p_scan_meta->>'longitude')::numeric;
   v_scan_acc    := (p_scan_meta->>'accuracy_meter')::numeric;
+
+  -- Location is required: the QR must carry the student's generation GPS
+  -- (generateQrToken always stores it). The raise rolls back the consume above.
+  if v_gen_lat is null or v_gen_lng is null then
+    raise exception 'qr location missing';
+  end if;
 
   -- ── Fraud rules R1–R3 + the offsite_time_in check run BEFORE inserting the new
   -- event so lookups can't self-match. Advisory only: they add reasons, never abort the scan.
@@ -906,6 +921,8 @@ revoke execute on function public.record_attendance_scan(uuid, text, uuid, jsonb
 --    is_student_leader = true and status active.
 --    The off-site time-in check (offsite_time_in) judges the leader's own GPS
 --    (p_meta) against their site via site_proximity(); advisory only.
+--    Location is required (Concern 1, Decision 2): no GPS in p_meta →
+--    'location required'; no flag is created for a missing location.
 -- ============================================================
 create or replace function public.record_leader_time_in(
   p_enrollment_id uuid,
@@ -941,6 +958,11 @@ begin
 
   if not found then
     raise exception 'actor does not own this enrollment or is not an active leader';
+  end if;
+
+  -- Location is required: refuse a time-in without the leader's GPS.
+  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
+    raise exception 'location required';
   end if;
 
   -- Guard: must not already have an open session on this enrollment
@@ -1034,6 +1056,8 @@ revoke execute on function public.record_leader_time_in(uuid, uuid, jsonb) from 
 --      self_student → p_actor must own the enrollment (any enrolled student)
 --      self_leader  → p_actor must own the enrollment AND be an active leader
 --    CAS close: UPDATE ... WHERE status = open; 0 rows → no open session.
+--    Location is required (Concern 1, Decision 2): no GPS in p_meta →
+--    'location required'; no flag is created for a missing location.
 -- ============================================================
 create or replace function public.record_self_time_out(
   p_enrollment_id uuid,
@@ -1096,6 +1120,11 @@ begin
 
   if not found then
     raise exception 'actor is not authorised to close this enrollment';
+  end if;
+
+  -- Location is required: refuse a time-out without the actor's GPS.
+  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
+    raise exception 'location required';
   end if;
 
   -- Resolve the open session up front so the flag rules can reference it.

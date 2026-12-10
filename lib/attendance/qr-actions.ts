@@ -11,6 +11,7 @@ import { parseUserAgent } from "@/lib/user-agent"
 import { encryptQrBinary, decryptQrToken, type DecryptedQr } from "@/lib/attendance/qr-crypto"
 import { lookupId } from "@/lib/lookups"
 import { getOrCreateDeviceId } from "@/lib/attendance/device-id"
+import { isValidGeo, LOCATION_REQUIRED, type GeoInput } from "@/lib/attendance/geo-validate"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,26 +24,15 @@ export type QrDisplayInfo = {
   longitude: number
 }
 
-export type ScanMeta = {
-  latitude?: number | null
-  longitude?: number | null
-  accuracy_meter?: number | null
-}
-
 export type AttendanceResult = {
   event_type: "time_in" | "time_out"
   session_id: string
   effective_at: string
 }
 
-export type GeoInput = {
-  latitude: number
-  longitude: number
-  accuracy_meter: number
-}
-
 export type ScanErrorCode =
   | "not_authenticated"
+  | "location_required"
   | "invalid"
   | "expired"
   | "not_found"
@@ -66,12 +56,14 @@ async function getRequestClientMeta() {
   return { device_type, browser, os, ip_address: ip }
 }
 
-async function buildScannerMeta(geo?: ScanMeta) {
+// Location is mandatory (Concern 1, Decision 2): every caller validates `geo`
+// with isValidGeo() before building the meta, and the RPCs re-check it.
+async function buildScannerMeta(geo: GeoInput) {
   const dev = await getOrCreateDeviceId()
   return {
-    latitude: geo?.latitude ?? null,
-    longitude: geo?.longitude ?? null,
-    accuracy_meter: geo?.accuracy_meter ?? null,
+    latitude: geo.latitude,
+    longitude: geo.longitude,
+    accuracy_meter: geo.accuracy_meter ?? null,
     device_id: dev.deviceId,
     device_id_is_new: dev.isNew,
     ...(await getRequestClientMeta()),
@@ -89,11 +81,7 @@ export async function generateQrToken(
 ): Promise<
   { ok: true; token: string; display: QrDisplayInfo } | { ok: false; error: string }
 > {
-  if (
-    !geo ||
-    typeof geo.latitude !== "number" || !Number.isFinite(geo.latitude) ||
-    typeof geo.longitude !== "number" || !Number.isFinite(geo.longitude)
-  ) {
+  if (!isValidGeo(geo)) {
     return { ok: false, error: "Location is required to generate a QR." }
   }
 
@@ -182,10 +170,11 @@ export async function generateQrToken(
 // Called by the student leader (or adviser) after decoding the student's QR.
 // token: the opaque AES-256-GCM encrypted string from the QR code.
 // scannerGeo: the scanner's GPS coordinates (captured on the scanner device).
+// Required — a scan without the scanner's location is refused.
 // ---------------------------------------------------------------------------
 export async function recordScan(
   token: string,
-  scannerGeo?: ScanMeta
+  scannerGeo: GeoInput
 ): Promise<
   | { ok: true; result: AttendanceResult; studentName: string | null }
   | { ok: false; error: string; code: ScanErrorCode }
@@ -195,6 +184,10 @@ export async function recordScan(
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated", code: "not_authenticated" }
+
+  if (!isValidGeo(scannerGeo)) {
+    return { ok: false, error: LOCATION_REQUIRED.scan, code: "location_required" }
+  }
 
   let decrypted: DecryptedQr
   try {
@@ -238,6 +231,16 @@ export async function recordScan(
   if (error) {
     console.error("[recordScan] rpc failed", error)
     const msg = (error.message ?? "").toLowerCase()
+    if (msg.includes("location required")) {
+      return { ok: false, error: LOCATION_REQUIRED.scan, code: "location_required" }
+    }
+    if (msg.includes("qr location missing")) {
+      return {
+        ok: false,
+        error: "This QR has no location. Ask the student to generate a new QR.",
+        code: "invalid",
+      }
+    }
     if (msg.includes("not authorised")) {
       return { ok: false, error: "Not authorised to scan for this section", code: "unauthorized" }
     }
@@ -340,16 +343,18 @@ export async function getMyOpenSession(): Promise<
 // ---------------------------------------------------------------------------
 // recordStudentTimeOut
 // Called by the student to close their own open session (no scan needed).
-// studentGeo: the student's GPS at the moment of time-out.
+// studentGeo: the student's GPS at the moment of time-out. Required.
 // ---------------------------------------------------------------------------
 export async function recordStudentTimeOut(
-  studentGeo?: ScanMeta
+  studentGeo: GeoInput
 ): Promise<{ ok: true; result: AttendanceResult } | { ok: false; error: string }> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+
+  if (!isValidGeo(studentGeo)) return { ok: false, error: LOCATION_REQUIRED.time_out }
 
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
   if (!enrollment) return { ok: false, error: "No active enrollment found" }
@@ -366,6 +371,9 @@ export async function recordStudentTimeOut(
 
   if (error) {
     console.error("[recordStudentTimeOut] rpc failed", error)
+    if ((error.message ?? "").toLowerCase().includes("location required")) {
+      return { ok: false, error: LOCATION_REQUIRED.time_out }
+    }
     return { ok: false, error: "Could not record time-out. You may not have an open session." }
   }
 
@@ -375,15 +383,18 @@ export async function recordStudentTimeOut(
 // ---------------------------------------------------------------------------
 // recordLeaderTimeIn
 // Called by the student leader to open their own session (no scan).
+// leaderGeo: the leader's GPS at the moment of time-in. Required.
 // ---------------------------------------------------------------------------
 export async function recordLeaderTimeIn(
-  leaderGeo?: ScanMeta
+  leaderGeo: GeoInput
 ): Promise<{ ok: true; result: AttendanceResult } | { ok: false; error: string }> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+
+  if (!isValidGeo(leaderGeo)) return { ok: false, error: LOCATION_REQUIRED.time_in }
 
   const leaderEnrollment = await getActiveLeaderEnrollment(supabase, user.id)
   if (!leaderEnrollment) return { ok: false, error: "No active leader enrollment found" }
@@ -398,6 +409,9 @@ export async function recordLeaderTimeIn(
 
   if (error) {
     console.error("[recordLeaderTimeIn] rpc failed", error)
+    if ((error.message ?? "").toLowerCase().includes("location required")) {
+      return { ok: false, error: LOCATION_REQUIRED.time_in }
+    }
     return { ok: false, error: "Could not record time-in. You may already have an open session." }
   }
 
@@ -407,15 +421,18 @@ export async function recordLeaderTimeIn(
 // ---------------------------------------------------------------------------
 // recordLeaderTimeOut
 // Called by the student leader to close their own open session.
+// leaderGeo: the leader's GPS at the moment of time-out. Required.
 // ---------------------------------------------------------------------------
 export async function recordLeaderTimeOut(
-  leaderGeo?: ScanMeta
+  leaderGeo: GeoInput
 ): Promise<{ ok: true; result: AttendanceResult } | { ok: false; error: string }> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+
+  if (!isValidGeo(leaderGeo)) return { ok: false, error: LOCATION_REQUIRED.time_out }
 
   const leaderEnrollment = await getActiveLeaderEnrollment(supabase, user.id)
   if (!leaderEnrollment) return { ok: false, error: "No active leader enrollment found" }
@@ -431,6 +448,9 @@ export async function recordLeaderTimeOut(
 
   if (error) {
     console.error("[recordLeaderTimeOut] rpc failed", error)
+    if ((error.message ?? "").toLowerCase().includes("location required")) {
+      return { ok: false, error: LOCATION_REQUIRED.time_out }
+    }
     return { ok: false, error: "Could not record time-out. You may not have an open session." }
   }
 

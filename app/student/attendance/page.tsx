@@ -323,12 +323,14 @@ export default function QRGenerationPage() {
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
 
+    // Location is mandatory (Concern 1, Decision 2): no GPS → don't call the server.
     const geoResult = await captureGeo()
-    const geo = geoResult.ok ? geoResult.geo : undefined
-
     if (!geoResult.ok) {
       setTimeoutFeedback(geoErrorMessage(geoResult.reason))
+      setTimeoutPending(false)
+      return
     }
+    const geo = geoResult.geo
 
     const res = await recordStudentTimeOut(geo)
     if (res.ok) {
@@ -350,12 +352,14 @@ export default function QRGenerationPage() {
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
 
+    // Location is mandatory (Concern 1, Decision 2): no GPS → don't call the server.
     const geoResult = await captureGeo()
-    const geo = geoResult.ok ? geoResult.geo : undefined
-
     if (!geoResult.ok) {
       setTimeoutFeedback(geoErrorMessage(geoResult.reason))
+      setTimeoutPending(false)
+      return
     }
+    const geo = geoResult.geo
 
     if (!hasOpenSession) {
       const res = await recordLeaderTimeIn(geo)
