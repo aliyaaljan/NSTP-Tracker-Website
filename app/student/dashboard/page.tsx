@@ -7,6 +7,7 @@ import type { GeneratedStudent } from "@/components/student/ScannedStudents";
 import QuickAccess from "@/components/student/QuickAccess";
 
 import { useState, useEffect } from "react"
+import Link from "next/link"
 import { Montserrat } from "next/font/google"
 import Sidebar from "@/components/shared/ResponsiveStudentSidebar"
 import ProfilePill from "@/components/shared/StudentProfilePill"
@@ -20,6 +21,7 @@ import { getInitials, formsToDocuments, formsToCalendarEvents } from "@/lib/stud
 import { manilaClock } from "@/lib/student/leader/scan-history"
 import LoadingPage from "@/components/shared/LoadingPage"
 import { useStudent } from "@/app/student/StudentContext"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
 
 const montserrat = Montserrat({
   subsets: ["latin"],
@@ -171,6 +173,20 @@ function HoursCard({
             transition: "width 0.4s ease" 
           }} />
         </div>
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+        <Link
+          href={ATTENDANCE_HISTORY_HREF}
+          style={{
+            fontSize: isMobile ? 12 : 13,
+            fontWeight: 600,
+            color: "#7B1D1D",
+            textDecoration: "none",
+            whiteSpace: "nowrap",
+          }}
+        >
+          View history →
+        </Link>
       </div>
     </div>
   )
@@ -559,8 +575,8 @@ export default function StudentDashboardPage() {
               }}>
                 <CalendarOverview
                   documentEvents={formsToCalendarEvents(formViews)}
-                  renderedDaysByMonth={dashboard?.renderedDaysByMonth ?? {}}
-                  renderedTimeByMonth={dashboard?.renderedTimeByMonth ?? {}}
+                  renderedDaysByYearMonth={dashboard?.renderedDaysByYearMonth ?? {}}
+                  renderedTimeByYearMonth={dashboard?.renderedTimeByYearMonth ?? {}}
                 />
               </div>
 

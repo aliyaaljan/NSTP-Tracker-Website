@@ -26,6 +26,7 @@ import {
   type StructuredCorrection,
   type TimeCorrectionState,
 } from "@/lib/student/time-correction"
+import { saveRequestDraft, takeRequestDraft } from "@/lib/student/request-draft"
 import { createClient } from "@/lib/client"
 import { AdminFilterPanel } from "@/components/shared/AdminFilterPanel"
 import {
@@ -255,6 +256,9 @@ export default function RequestsView() {
   const [timeCorrection, setTimeCorrection] = useState<TimeCorrectionState>(
     EMPTY_TIME_CORRECTION
   )
+  // Set when a saved draft (see saveRequestDraft) had attachments, which can't
+  // be stored — the restored form asks the student to re-attach them.
+  const [draftNeedsFiles, setDraftNeedsFiles] = useState(false)
   const [editTimeCorrection, setEditTimeCorrection] =
     useState<TimeCorrectionState>(EMPTY_TIME_CORRECTION)
   const [editFiles, setEditFiles] = useState<
@@ -326,7 +330,19 @@ export default function RequestsView() {
         }
         if (data) {
           setRequestTypes(data)
-          if (data.length > 0) setFormTypeId(data[0].appeal_type_id)
+          // Back from "View history" on the request form: reopen it filled in.
+          const draft = takeRequestDraft()
+          if (draft && data.some((t) => t.appeal_type_id === draft.formTypeId)) {
+            setFormTypeId(draft.formTypeId)
+            setFormTitle(draft.title)
+            setFormBody(draft.body)
+            setLeaderValidUntil(draft.leaderValidUntil)
+            setTimeCorrection(draft.timeCorrection)
+            setDraftNeedsFiles(draft.fileCount > 0)
+            setShowModal(true)
+          } else if (data.length > 0) {
+            setFormTypeId(data[0].appeal_type_id)
+          }
         }
       })
 
@@ -566,6 +582,7 @@ export default function RequestsView() {
         setTimeCorrection(EMPTY_TIME_CORRECTION)
         setLeaderValidUntil("")
         setLeaderValidUntilError("")
+        setDraftNeedsFiles(false)
         setShowModal(false)
         addToast("Your request has been submitted successfully.", "success")
       } else {
@@ -2220,6 +2237,23 @@ export default function RequestsView() {
                 scrollbarColor: "#CFCFCB transparent",
               }}
             >
+              {draftNeedsFiles && formFiles.length === 0 && (
+                <div
+                  role="status"
+                  style={{
+                    marginBottom: 16,
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    background: "#FFF4D6",
+                    border: "1px solid #D4A840",
+                    color: "#8B5E1A",
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  Draft restored — please re-attach your file(s).
+                </div>
+              )}
               <div style={{ marginBottom: 16 }}>
                 <label
                   style={{
@@ -2358,6 +2392,16 @@ export default function RequestsView() {
                   value={timeCorrection}
                   onChange={setTimeCorrection}
                   loading={sessionsLoading}
+                  onHistoryLinkClick={() =>
+                    saveRequestDraft({
+                      formTypeId,
+                      title: formTitle,
+                      body: formBody,
+                      leaderValidUntil,
+                      timeCorrection,
+                      fileCount: formFiles.length,
+                    })
+                  }
                 />
               )}
 
@@ -2599,6 +2643,7 @@ export default function RequestsView() {
                   setTimeCorrection(EMPTY_TIME_CORRECTION)
                   setLeaderValidUntil("")
                   setLeaderValidUntilError("")
+                  setDraftNeedsFiles(false)
                   if (requestType.length > 0) {
                     setFormTypeId(requestType[0].appeal_type_id)
                   }

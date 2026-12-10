@@ -4,10 +4,15 @@
 // and the 5-latest preview on Profile ("recent"). Moved out of
 // components/student/Profile.tsx in Concern 1 Step 5; styles are unchanged.
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { IconChevronUp, IconChevronDown } from "@tabler/icons-react"
 import type { AttendanceHistoryRow } from "@/lib/student/attendance-history-actions"
+import { formatDateKeyLong } from "@/lib/student/rendered-calendar"
+
+// ?date= highlight (calendar "View sessions for this day" link)
+const HL_BG = "#FFF4D6"
+const HL_BORDER = "#D4A840"
 
 const C = {
   maroon: "#6B1A1A",
@@ -35,6 +40,11 @@ interface AttendanceHistoryCardProps {
   isMobile: boolean
   isSmallMobile: boolean
   isTablet: boolean
+  /**
+   * "YYYY-MM-DD" (full variant only): open the page holding that day, scroll to
+   * it and highlight its row(s) until the user sorts or changes page.
+   */
+  highlightDate?: string | null
 }
 
 function formatDate(dateStr: string) {
@@ -54,12 +64,23 @@ export default function AttendanceHistoryCard({
   isMobile,
   isSmallMobile,
   isTablet,
+  highlightDate = null,
 }: AttendanceHistoryCardProps) {
   const isFull = variant === "full"
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
   const [sortField, setSortField] = useState<SortField>(null)
   const [sortDirection, setSortDirection] = useState<SortDirection>(null)
+
+  // ?date= highlight: on until the user sorts / changes page for that date.
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null)
+  const highlightOn = isFull && !!highlightDate && dismissedFor !== highlightDate
+  const dismissHighlight = () => {
+    if (highlightDate) setDismissedFor(highlightDate)
+  }
+  const cardRef = useRef<HTMLDivElement>(null)
+  const jumpedForRef = useRef<string | null>(null)
+  const pendingScrollRef = useRef(false)
 
   // Sort then paginate
   const sortedData = useMemo(() => {
@@ -85,6 +106,33 @@ export default function AttendanceHistoryCard({
     ? sortedData.slice(startIndex, endIndex)
     : rows.slice(0, RECENT_COUNT)
 
+  // Jump once per date: open the page holding the first matching row.
+  useEffect(() => {
+    if (!isFull || !highlightDate || loading || error) return
+    if (jumpedForRef.current === highlightDate) return
+    jumpedForRef.current = highlightDate
+    const idx = sortedData.findIndex((r) => r.date === highlightDate)
+    if (idx < 0) return
+    setCurrentPage(Math.floor(idx / pageSize) + 1)
+    pendingScrollRef.current = true
+  }, [isFull, highlightDate, loading, error, sortedData, pageSize])
+
+  // After that page renders, scroll the first highlighted row/card into view.
+  useEffect(() => {
+    if (!pendingScrollRef.current) return
+    const el = cardRef.current?.querySelector<HTMLElement>('[data-highlight="true"]')
+    if (!el) return
+    pendingScrollRef.current = false
+    el.scrollIntoView({ block: "center", behavior: "smooth" })
+  })
+
+  const noMatchForDate =
+    isFull &&
+    !!highlightDate &&
+    !loading &&
+    !error &&
+    !rows.some((r) => r.date === highlightDate)
+
   const subtitle = loading
     ? "Loading…"
     : error
@@ -109,6 +157,7 @@ export default function AttendanceHistoryCard({
       setSortDirection("asc")
     }
     setCurrentPage(1)
+    dismissHighlight()
   }
 
   const getSortIcons = (field: SortField) => {
@@ -153,15 +202,20 @@ export default function AttendanceHistoryCard({
 
   const handlePageChange = (page: number) => {
     setCurrentPage(Math.max(1, Math.min(page, totalPages)))
+    dismissHighlight()
   }
 
   const handlePageSizeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     setPageSize(Number(e.target.value))
     setCurrentPage(1)
+    dismissHighlight()
   }
 
+  const isHighlighted = (row: AttendanceHistoryRow) =>
+    highlightOn && row.date === highlightDate
+
   return (
-    <div style={{
+    <div ref={cardRef} style={{
       background: C.cardBg,
       borderRadius: 14,
       border: `1px solid ${C.border}`,
@@ -226,6 +280,25 @@ export default function AttendanceHistoryCard({
         )}
       </div>
 
+      {noMatchForDate && highlightDate && (
+        <div
+          role="status"
+          style={{
+            margin: isSmallMobile ? "8px 8px 2px" : isMobile ? "10px 10px 2px" : "14px 20px",
+            padding: "8px 12px",
+            borderRadius: 8,
+            background: HL_BG,
+            border: `1px solid ${HL_BORDER}`,
+            color: "#8B5E1A",
+            fontSize: isSmallMobile ? "11px" : "12px",
+            fontWeight: 600,
+            fontFamily: "'Montserrat', 'Fallback Montserrat'",
+          }}
+        >
+          No counted sessions on {formatDateKeyLong(highlightDate)}.
+        </div>
+      )}
+
       {/* Table */}
       <div style={{
         flex: 1,
@@ -249,12 +322,14 @@ export default function AttendanceHistoryCard({
             ) : currentEntries.map((row) => (
               <div
                 key={row.attendanceSessionId}
+                data-date={row.date}
+                data-highlight={isHighlighted(row) ? "true" : undefined}
                 style={{
-                  background: "#FAFAFA",
+                  background: isHighlighted(row) ? HL_BG : "#FAFAFA",
                   borderRadius: 8,
                   padding: isSmallMobile ? "10px" : "12px",
                   marginBottom: "6px",
-                  border: `1px solid ${C.border}`,
+                  border: `1px solid ${isHighlighted(row) ? HL_BORDER : C.border}`,
                   fontFamily: "'Montserrat', 'Fallback Montserrat'",
                 }}
               >
@@ -429,16 +504,19 @@ export default function AttendanceHistoryCard({
               ) : currentEntries.map((row, index) => (
                 <tr
                   key={row.attendanceSessionId}
+                  data-date={row.date}
+                  data-highlight={isHighlighted(row) ? "true" : undefined}
                   style={{
                     borderBottom: index < currentEntries.length - 1 ? `1px solid #F3F4F6` : "none",
                     transition: "background 0.12s ease",
                     cursor: "default",
+                    background: isHighlighted(row) ? HL_BG : "transparent",
                   }}
                   onMouseEnter={(e) => {
-                    e.currentTarget.style.background = "#FAFAFA"
+                    if (!isHighlighted(row)) e.currentTarget.style.background = "#FAFAFA"
                   }}
                   onMouseLeave={(e) => {
-                    e.currentTarget.style.background = "transparent"
+                    if (!isHighlighted(row)) e.currentTarget.style.background = "transparent"
                   }}
                 >
                   <td style={{
@@ -447,6 +525,7 @@ export default function AttendanceHistoryCard({
                     color: "#111827",
                     fontSize: isTablet ? "12px" : "13px",
                     fontFamily: "'Montserrat', 'Fallback Montserrat'",
+                    boxShadow: isHighlighted(row) ? `inset 3px 0 0 ${HL_BORDER}` : undefined,
                   }}>
                     {formatDate(row.date)}
                   </td>

@@ -1,10 +1,12 @@
 "use client"
 
 import { useState, useEffect, useRef, useCallback } from "react"
+import Link from "next/link"
 import { Montserrat } from "next/font/google"
 import { QRCodeSVG } from "qrcode.react"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
 import AttendanceHeader from "@/components/student/AttendanceHeader"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
 import AttendanceSessionCard from "@/components/shared/AttendanceSessionCard"
 import { generateQrToken, getMyOpenSession, recordStudentTimeOut, recordLeaderTimeIn, recordLeaderTimeOut } from "@/lib/attendance/qr-actions"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
@@ -15,7 +17,8 @@ import {
 } from "@/lib/attendance/realtime"
 import { playSuccessSound, primeAudio } from "@/lib/attendance/sounds"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock, manilaDateKey } from "@/lib/student/leader/scan-history"
+import { isDateKey } from "@/lib/student/rendered-calendar"
 import {
   KpiStatCard,
   KpiStatCardGrid,
@@ -99,6 +102,10 @@ export default function QRGenerationPage() {
   const [hasOpenSession, setHasOpenSession] = useState(false)
   const [sessionStartedAt, setSessionStartedAt] = useState<string | null>(null)
   const [justTimedIn, setJustTimedIn] = useState(false)
+  // Time-out confirmation (Concern 1 Step 6): stays until a new session starts
+  // or the student leaves the page. dateKey = the session's start date, so the
+  // banner's link highlights that session in History.
+  const [justTimedOut, setJustTimedOut] = useState<{ at: string; dateKey: string | null } | null>(null)
   const [timeoutPending, setTimeoutPending] = useState(false)
   const [timeoutFeedback, setTimeoutFeedback] = useState<string | undefined>(undefined)
   const [currentTime, setCurrentTime] = useState(new Date())
@@ -169,6 +176,7 @@ export default function QRGenerationPage() {
     const nowOpen = !!res.session
 
     if (initialLoadedRef.current && nowOpen && !prevOpenRef.current) {
+      setJustTimedOut(null)
       setJustTimedIn(true)
       playSuccessSound()
       if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
@@ -317,8 +325,19 @@ export default function QRGenerationPage() {
     return () => clearInterval(id)
   }, [generated, runGenerate])
 
+  const showTimedOut = (at: string | undefined, startedAt: string | null) => {
+    const key = startedAt ? manilaDateKey(startedAt) : null
+    setJustTimedOut({
+      at: at ?? new Date().toISOString(),
+      dateKey: isDateKey(key) ? key : null,
+    })
+    setJustTimedIn(false)
+    if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
+  }
+
   const handleTimeOut = async () => {
     if (timeoutPending) return
+    const startedAt = sessionStartedAt
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
 
@@ -338,6 +357,7 @@ export default function QRGenerationPage() {
       setHasOpenSession(false)
       setSessionStartedAt(null)
       setTimeoutFeedback(undefined)
+      showTimedOut(res.result?.effective_at, startedAt)
     } else {
       setTimeoutFeedback(res.error)
     }
@@ -348,6 +368,7 @@ export default function QRGenerationPage() {
   // Leader toggle
   const handleLeaderToggle = async () => {
     if (timeoutPending) return
+    const startedAt = sessionStartedAt
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
 
@@ -363,6 +384,7 @@ export default function QRGenerationPage() {
     if (!hasOpenSession) {
       const res = await recordLeaderTimeIn(geo)
       if (res.ok) {
+        setJustTimedOut(null)
         setHasOpenSession(true)
         setTimeoutFeedback(undefined)
         loadSessionStatus()
@@ -374,6 +396,7 @@ export default function QRGenerationPage() {
       if (res.ok) {
         setHasOpenSession(false)
         setTimeoutFeedback(undefined)
+        showTimedOut(res.result?.effective_at, startedAt)
         loadSessionStatus()
       } else {
         setTimeoutFeedback(res.error)
@@ -1130,6 +1153,46 @@ export default function QRGenerationPage() {
             >
               ✓ You&apos;ve been timed in!
               {sessionStartedAt ? ` (${manilaClock(sessionStartedAt)})` : ""}
+            </div>
+          )}
+
+          {justTimedOut && !hasOpenSession && (
+            <div
+              role="status"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "4px 10px",
+                background: "#E8F5EF",
+                color: "#14492E",
+                border: "2px solid #14492E",
+                borderRadius: 14,
+                padding: "14px 20px",
+                marginBottom: 20,
+                fontWeight: 800,
+                fontSize: isSmallMobile ? 14 : 16,
+                textAlign: "center",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>✓ You&apos;ve timed out ({manilaClock(justTimedOut.at)})</span>
+              <Link
+                href={
+                  justTimedOut.dateKey
+                    ? `${ATTENDANCE_HISTORY_HREF}?date=${justTimedOut.dateKey}`
+                    : ATTENDANCE_HISTORY_HREF
+                }
+                style={{
+                  color: "#14492E",
+                  fontWeight: 700,
+                  textDecoration: "underline",
+                  textUnderlineOffset: 3,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                View history →
+              </Link>
             </div>
           )}
 

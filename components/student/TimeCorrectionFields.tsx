@@ -1,6 +1,7 @@
 "use client"
 
 import { useId } from "react"
+import Link from "next/link"
 import {
   IconClockHour4,
   IconCalendarExclamation,
@@ -16,6 +17,7 @@ import {
   type TimeCorrectionState,
   type TimeScenario,
 } from "@/lib/student/time-correction"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
 
 const P = {
   green: "#1A3C2D",
@@ -40,6 +42,7 @@ const labelStyle: React.CSSProperties = {
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
+  minWidth: 0, // lets the From/To time boxes shrink inside the panel on phones
   padding: "10px 14px",
   borderRadius: 8,
   border: `1.5px solid ${P.border}`,
@@ -48,6 +51,13 @@ const inputStyle: React.CSSProperties = {
   fontFamily: "inherit",
   color: P.ink,
   background: "#fff",
+}
+
+const historyLinkStyle: React.CSSProperties = {
+  fontSize: 11.5,
+  fontWeight: 600,
+  color: "#7B1D1D",
+  textDecoration: "none",
 }
 
 const SCENARIO_META: Record<
@@ -84,11 +94,17 @@ export default function TimeCorrectionFields({
   value,
   onChange,
   loading = false,
+  onHistoryLinkClick,
 }: {
   sessions: RequestSessionOption[]
   value: TimeCorrectionState
   onChange: (next: TimeCorrectionState) => void
   loading?: boolean
+  /**
+   * When set, a "View history →" link shows beside the session/date label.
+   * Called before navigating, so the caller can save a draft of the form.
+   */
+  onHistoryLinkClick?: () => void
 }) {
   const groupName = useId()
   const set = (patch: Partial<TimeCorrectionState>) =>
@@ -97,6 +113,27 @@ export default function TimeCorrectionFields({
   const needsSession = value.scenario && value.scenario !== "missing"
   const pickable = sessionsForScenario(value.scenario, sessions)
   const selected = sessions.find((s) => s.sessionId === value.sessionId)
+
+  const fieldLabel = (text: string, linkText: string) =>
+    onHistoryLinkClick ? (
+      <div
+        style={{
+          display: "flex",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "2px 10px",
+          marginBottom: 8,
+        }}
+      >
+        <label style={{ ...labelStyle, marginBottom: 0 }}>{text}</label>
+        <Link href={ATTENDANCE_HISTORY_HREF} onClick={onHistoryLinkClick} style={historyLinkStyle}>
+          {linkText}
+        </Link>
+      </div>
+    ) : (
+      <label style={labelStyle}>{text}</label>
+    )
 
   return (
     <div
@@ -108,6 +145,16 @@ export default function TimeCorrectionFields({
         background: P.panelBg,
       }}
     >
+      {/* From → To side by side; stacked on narrow phones so each time box
+          is full width and the time stays readable. */}
+      <style>{`
+        .tc-time-row { display: flex; align-items: center; gap: 10px; }
+        .tc-time-col { flex: 1; min-width: 0; }
+        @media (max-width: 420px) {
+          .tc-time-row { flex-direction: column; align-items: stretch; gap: 8px; }
+          .tc-time-arrow { display: none; }
+        }
+      `}</style>
       <label style={labelStyle}>What&apos;s the time problem?</label>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 16 }}>
@@ -166,7 +213,7 @@ export default function TimeCorrectionFields({
 
       {needsSession && (
         <div style={{ marginBottom: 14 }}>
-          <label style={labelStyle}>Which session?</label>
+          {fieldLabel("Which session?", "Not sure which session? View history →")}
           <select
             value={value.sessionId}
             onChange={(e) => {
@@ -217,7 +264,7 @@ export default function TimeCorrectionFields({
 
       {value.scenario === "missing" && (
         <div style={{ marginBottom: 14 }}>
-          <label style={labelStyle}>Date to be adjusted</label>
+          {fieldLabel("Date to be adjusted", "Not sure which date? View history →")}
           <input
             type="date"
             value={value.date}
@@ -234,8 +281,8 @@ export default function TimeCorrectionFields({
           <label style={labelStyle}>
             {value.scenario === "missing" ? "Time attended" : "Corrected time"}
           </label>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ flex: 1 }}>
+          <div className="tc-time-row">
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 From
               </span>
@@ -246,8 +293,8 @@ export default function TimeCorrectionFields({
                 style={inputStyle}
               />
             </div>
-            <IconArrowRight size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
-            <div style={{ flex: 1 }}>
+            <IconArrowRight className="tc-time-arrow" size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 To
               </span>
@@ -265,8 +312,8 @@ export default function TimeCorrectionFields({
       {value.scenario === "restore" && selected && (
         <div>
           <label style={labelStyle}>Corrected time</label>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ flex: 1 }}>
+          <div className="tc-time-row">
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 From (on record)
               </span>
@@ -276,8 +323,8 @@ export default function TimeCorrectionFields({
                 style={{ ...inputStyle, background: "#F3F4F6", color: P.muted }}
               />
             </div>
-            <IconArrowRight size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
-            <div style={{ flex: 1 }}>
+            <IconArrowRight className="tc-time-arrow" size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 To
               </span>

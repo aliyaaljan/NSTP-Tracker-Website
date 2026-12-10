@@ -1,9 +1,12 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
+import Link from "next/link"
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react"
 import { createClient } from "@/lib/client"
 import { eventSubtitle, fetchActiveTermEvents } from "@/lib/calendar-events"
+import { yearMonthKey } from "@/lib/student/rendered-calendar"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
 
 const EVENT_COLOR = '#1D4ED8'
 
@@ -55,8 +58,10 @@ export interface CalendarOverviewProps {
   month?: number
   year?: number
   documentEvents?: CalendarEvent[]
-  renderedDaysByMonth?: Record<number, number[]>
-  renderedTimeByMonth?: Record<number, Record<number, string>>
+  /** "YYYY-MM" → days with counted sessions (from getStudentDashboard) */
+  renderedDaysByYearMonth?: Record<string, number[]>
+  /** "YYYY-MM" → day → rendered time */
+  renderedTimeByYearMonth?: Record<string, Record<number, string>>
   onMonthChange?: (year: number, month: number) => void
   onDayClick?: (day: number, event?: CalendarEvent) => void
   onRenderedDayClick?: (day: number) => void
@@ -84,8 +89,8 @@ function mapHolidayRows(rows: { name: string; holiday_date: string }[]): Calenda
 export default function CalendarOverview({
   month,
   year,
-  renderedDaysByMonth = {},
-  renderedTimeByMonth = {},
+  renderedDaysByYearMonth = {},
+  renderedTimeByYearMonth = {},
   onMonthChange,
   onDayClick,
   onRenderedDayClick,
@@ -219,7 +224,7 @@ export default function CalendarOverview({
   }, [])
 
   const getRenderedDaysForMonth = () => {
-    const allDays = renderedDaysByMonth[currentMonth] || []
+    const allDays = renderedDaysByYearMonth[yearMonthKey(currentYear, currentMonth)] || []
     const todayDay = today.getDate()
     const todayMonth = today.getMonth()
     const todayYear = today.getFullYear()
@@ -235,7 +240,7 @@ export default function CalendarOverview({
 
   const renderedDays = getRenderedDaysForMonth()
   const renderedTime: { [key: number]: string } = {}
-  const allRenderedTime = renderedTimeByMonth[currentMonth] || {}
+  const allRenderedTime = renderedTimeByYearMonth[yearMonthKey(currentYear, currentMonth)] || {}
   renderedDays.forEach(day => {
     if (allRenderedTime[day]) {
       renderedTime[day] = allRenderedTime[day]
@@ -368,6 +373,10 @@ export default function CalendarOverview({
     return ''
   }
 
+  // History link for a rendered day: /student/attendance/history?date=YYYY-MM-DD
+  const daySessionsHref = (day: number) =>
+    `${ATTENDANCE_HISTORY_HREF}?date=${yearMonthKey(currentYear, currentMonth)}-${String(day).padStart(2, "0")}`
+
   // Event Popup
   const EventPopup = ({ event, day, onClose }: { event: CalendarEvent; day: number; onClose: () => void }) => {
     const isRenderedTime = event.title === "Rendered Time" && event.note
@@ -408,6 +417,11 @@ export default function CalendarOverview({
                 {isRenderedTime ? 'RENDERED' : label}
               </span>
             </div>
+            {isRenderedTime && (
+              <Link href={daySessionsHref(day)} style={styles.daySessionsLink}>
+                View sessions for this day →
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -458,6 +472,11 @@ export default function CalendarOverview({
                         {isRenderedTime ? 'RENDERED' : label}
                       </span>
                     </div>
+                    {isRenderedTime && (
+                      <Link href={daySessionsHref(day)} style={styles.daySessionsLink}>
+                        View sessions for this day →
+                      </Link>
+                    )}
                   </div>
                   {!isLast && <div style={styles.popupDivider} />}
                 </div>
@@ -841,6 +860,14 @@ const styles = {
     fontSize: '11px',
     fontWeight: 600,
     letterSpacing: '0.3px',
+  },
+  daySessionsLink: {
+    display: 'inline-block',
+    marginTop: '12px',
+    fontSize: '13px',
+    fontWeight: 600,
+    color: '#7B1D1D',
+    textDecoration: 'none',
   },
   renderedTimeLarge: {
     fontWeight: 700,

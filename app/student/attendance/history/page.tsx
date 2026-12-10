@@ -2,8 +2,11 @@
 
 // Attendance → History tab (Concern 1 Step 5). Lists the student's counted
 // sessions; moved here from the Profile page, which now shows only the latest 5.
+// ?date=YYYY-MM-DD (from the dashboard calendar / time-out banner) jumps to and
+// highlights that day (Step 6).
 
-import { useEffect, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
+import { useSearchParams } from "next/navigation"
 import { Montserrat } from "next/font/google"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
 import LoadingPage from "@/components/shared/LoadingPage"
@@ -13,6 +16,7 @@ import { getMyAttendanceHistory } from "@/lib/student/attendance-history-actions
 import type { AttendanceHistoryRow } from "@/lib/student/attendance-history-actions"
 import { useStudent } from "@/app/student/StudentContext"
 import { useIsMobile } from "@/app/student/scanner/_components/useIsMobile"
+import { isDateKey } from "@/lib/student/rendered-calendar"
 
 const montserrat = Montserrat({
   subsets: ["latin"],
@@ -22,9 +26,25 @@ const montserrat = Montserrat({
 
 const LOAD_ERROR = "Failed to load attendance history. Please try again."
 
+// useSearchParams needs a Suspense boundary for the build's static pass.
 export default function AttendanceHistoryPage() {
+  return (
+    <Suspense fallback={<HistoryFallback />}>
+      <AttendanceHistoryContent />
+    </Suspense>
+  )
+}
+
+function HistoryFallback() {
+  const { isLeader } = useStudent()
+  return <LoadingPage Sidebar={() => <StudentSidebar isLeader={isLeader} />} />
+}
+
+function AttendanceHistoryContent() {
   const { isMobile, isSmallMobile, isTablet } = useIsMobile()
   const { isLeader, isLoading: contextLoading, studentData } = useStudent()
+  const dateParam = useSearchParams().get("date")
+  const highlightDate = isDateKey(dateParam) ? dateParam : null
   const [rows, setRows] = useState<AttendanceHistoryRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -118,6 +138,7 @@ export default function AttendanceHistoryPage() {
             isMobile={isMobile}
             isSmallMobile={isSmallMobile}
             isTablet={isTablet}
+            highlightDate={highlightDate}
           />
         </main>
       </div>
