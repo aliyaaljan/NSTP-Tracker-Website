@@ -46,6 +46,9 @@ import { useAdviserBroadcast } from "@/lib/hooks/broadcastListener"
 import LoadingPage from "@/components/shared/LoadingPage"
 import FacilitatorProfilePill from "@/components/facilitator/FacilitatorProfilePill"
 import { flagLabel, type FlagReason } from "@/lib/attendance/flag-reasons"
+import type { FlagClearance } from "@/lib/attendance/session-detail"
+import { StaffFlagSummary, flagWord } from "@/components/shared/attendance/StaffFlagSummary"
+import { flagExplanationSummary } from "@/lib/admin/student-request-plan"
 import { createPortal } from "react-dom"
 
 //Map
@@ -144,6 +147,8 @@ interface PendingRequest {
     flagReasons: FlagReason[]
     statusCode: string | null
   } | null
+  /** Flags cleared earlier on the linked session, oldest first. */
+  flagClearances: FlagClearance[]
   leaderRoleExpiresAt: string | null
 }
 
@@ -240,6 +245,20 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
       summary: "Add a new session for this student.",
     }
   }
+  // Session referenced, no requested times -> flag explanation, whatever the
+  // session's status (checked before "voided": a restore needs a time-out).
+  if (!hasTimes) {
+    return {
+      isTimeRequest: true,
+      isFlagCase: true,
+      action: "none",
+      date: "",
+      timeIn: "",
+      timeOut: "",
+      timeInLocked: false,
+      summary: flagExplanationSummary(r.session?.statusCode ?? null),
+    }
+  }
   if (r.session?.statusCode === "voided") {
     return {
       isTimeRequest: true,
@@ -254,35 +273,21 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
       summary: "Restore this auto-timed-out session with the correct time-out.",
     }
   }
-  if (hasTimes) {
-    return {
-      isTimeRequest: true,
-      isFlagCase: false,
-      action: "edit",
-      date:
-        isoToManilaDate(r.session?.startedAt) ||
-        isoToManilaDate(r.requestedTimeIn),
-      timeIn:
-        isoToManilaTime(r.requestedTimeIn) ||
-        isoToManilaTime(r.session?.startedAt),
-      timeOut:
-        isoToManilaTime(r.requestedTimeOut) ||
-        isoToManilaTime(r.session?.endedAt),
-      timeInLocked: false,
-      summary: "Correct the recorded time on this session.",
-    }
-  }
-  // session referenced, no requested times -> flag explanation
   return {
     isTimeRequest: true,
-    isFlagCase: true,
-    action: "none",
-    date: "",
-    timeIn: "",
-    timeOut: "",
+    isFlagCase: false,
+    action: "edit",
+    date:
+      isoToManilaDate(r.session?.startedAt) ||
+      isoToManilaDate(r.requestedTimeIn),
+    timeIn:
+      isoToManilaTime(r.requestedTimeIn) ||
+      isoToManilaTime(r.session?.startedAt),
+    timeOut:
+      isoToManilaTime(r.requestedTimeOut) ||
+      isoToManilaTime(r.session?.endedAt),
     timeInLocked: false,
-    summary:
-      "The student is explaining a flagged session. The session still counts.",
+    summary: "Correct the recorded time on this session.",
   }
 }
 
@@ -1082,7 +1087,9 @@ function MyStudentsContent() {
     setApplyDate(plan.date)
     setApplyTimeIn(plan.timeIn)
     setApplyTimeOut(plan.timeOut)
-    setClearFlag(false)
+    // Approving a flag explanation clears the flags by default (Charles 2026-12-10);
+    // they stay in the session's flag history.
+    setClearFlag(plan.isFlagCase && (selectedRequest?.session?.flagReasons?.length ?? 0) > 0)
     setLeaderValidUntil(selectedRequest?.leaderRoleExpiresAt ?? "")
     setLeaderValidUntilError("")
 
@@ -1104,6 +1111,8 @@ function MyStudentsContent() {
 
   const applyPlan = deriveApplyPlan(selectedRequest)
   const isLeaderRoleTransfer = selectedRequest?.appeal_type_name === "Leader Role Transfer"
+  const activeFlagCount = selectedRequest?.session?.flagReasons?.length ?? 0
+  const willClearFlags = applyPlan.isFlagCase && clearFlag && activeFlagCount > 0
 
   const selectedStatusOption = sessionStatusOptions.find(
     (opt) => opt.attendance_session_status_id === editStatus
@@ -3336,7 +3345,7 @@ function MyStudentsContent() {
                   <div
                     style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}
                   >
-                    Attendance correction
+                    {applyPlan.isFlagCase ? "Flag explanation" : "Attendance correction"}
                   </div>
                   <div
                     style={{
@@ -3349,38 +3358,30 @@ function MyStudentsContent() {
                   </div>
                   {applyPlan.isFlagCase ? (
                     <>
-                      {(selectedRequest.session?.flagReasons?.length ?? 0) >
-                        0 && (
-                        <ul
+                      <StaffFlagSummary
+                        activeFlags={selectedRequest.session?.flagReasons ?? []}
+                        clearances={selectedRequest.flagClearances ?? []}
+                        currentAppealId={selectedRequest.appeal_id}
+                      />
+                      {!isDecisionDisabled && activeFlagCount > 0 && (
+                        <label
                           style={{
-                            margin: "0 0 8px",
-                            paddingLeft: 18,
-                            fontSize: 12,
-                            color: "#92400E",
+                            display: "flex",
+                            alignItems: "flex-start",
+                            gap: 8,
+                            fontSize: 13,
+                            marginTop: 10,
                           }}
                         >
-                          {selectedRequest.session!.flagReasons.map((r, i) => (
-                            <li key={i}>
-                              <strong>{flagLabel(r.code)}:</strong> {r.message}
-                            </li>
-                          ))}
-                        </ul>
+                          <input
+                            type="checkbox"
+                            checked={clearFlag}
+                            onChange={(e) => setClearFlag(e.target.checked)}
+                            style={{ marginTop: 2 }}
+                          />
+                          Clear the {flagWord(activeFlagCount)} on this session (kept in its flag history)
+                        </label>
                       )}
-                      <label
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          fontSize: 13,
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={clearFlag}
-                          onChange={(e) => setClearFlag(e.target.checked)}
-                        />
-                        Clear all flags on this session
-                      </label>
                     </>
                   ) : (
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -3534,7 +3535,7 @@ function MyStudentsContent() {
                             selectedRequest.appeal_id,
                             {
                               action: applyPlan.isFlagCase
-                                ? clearFlag
+                                ? willClearFlags
                                   ? "clear_flag"
                                   : "none"
                                 : applyPlan.action,
@@ -3575,7 +3576,11 @@ function MyStudentsContent() {
                         ? "Approve & Apply"
                         : isLeaderRoleTransfer
                           ? "Approve & Assign Leader"
-                          : "Approve Request"}
+                          : applyPlan.isFlagCase && activeFlagCount > 0
+                            ? willClearFlags
+                              ? `Approve & clear ${flagWord(activeFlagCount)}`
+                              : `Approve, keep ${flagWord(activeFlagCount)}`
+                            : "Approve Request"}
                   </button>
                 </div>
               )}

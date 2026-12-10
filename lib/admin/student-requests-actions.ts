@@ -10,6 +10,8 @@ import {
   resolveStudentRequest,
 } from "@/lib/facilitator/appeal-actions"
 import { deriveApprovePlan, type ApprovePlan } from "@/lib/admin/student-request-plan"
+import type { FlagReason } from "@/lib/attendance/flag-reasons"
+import { fetchFlagClearances, type FlagClearance } from "@/lib/attendance/session-detail"
 
 /** A student request (`appeal`) as the admin's Student Requests page shows it. */
 export interface AdminStudentRequestRow {
@@ -32,6 +34,12 @@ export interface AdminStudentRequestRow {
   canDecide: boolean
   /** What approving will do (same rules as the facilitator's My Students screen). */
   plan: ApprovePlan
+  /** The session the request is about, if any. */
+  attendanceSessionId: string | null
+  /** That session's current flags (staff wording). */
+  activeFlags: FlagReason[]
+  /** Flags cleared earlier on that session, oldest first. */
+  flagClearances: FlagClearance[]
 }
 
 const OPEN_CODES = new Set(["pending", "open", "under_review"])
@@ -59,7 +67,7 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
         appeal_status:appeal_status_id (code, name),
         appeal_type:appeal_type_id (code, name),
         attendance_session:attendance_session_id (
-          started_at, ended_at,
+          started_at, ended_at, flag_reasons,
           attendance_session_status:attendance_session_status_id (code)
         ),
         enrollment:enrollment_id (
@@ -95,6 +103,7 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
     attendance_session: {
       started_at: string | null
       ended_at: string | null
+      flag_reasons: FlagReason[] | null
       attendance_session_status: { code: string } | null
     } | null
     enrollment: {
@@ -108,7 +117,19 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
     } | null
   }
 
-  const rows = ((data ?? []) as unknown as AppealDbRow[]).map((a) => {
+  const appeals = (data ?? []) as unknown as AppealDbRow[]
+  let clearances: Record<string, FlagClearance[]> = {}
+  try {
+    clearances = await fetchFlagClearances(
+      service,
+      appeals.map((a) => a.attendance_session_id).filter((id): id is string => !!id)
+    )
+  } catch (err) {
+    console.error("[getAllStudentRequests] flag history failed", err)
+    return { ok: false, error: "Failed to load student requests." }
+  }
+
+  const rows = appeals.map((a) => {
     const section = a.enrollment?.section
     return {
       appealId: a.appeal_id,
@@ -147,6 +168,9 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
           : null,
         studentIsLeader: Boolean(a.enrollment?.is_student_leader),
       }),
+      attendanceSessionId: a.attendance_session_id,
+      activeFlags: a.attendance_session?.flag_reasons ?? [],
+      flagClearances: a.attendance_session_id ? clearances[a.attendance_session_id] ?? [] : [],
     }
   })
 

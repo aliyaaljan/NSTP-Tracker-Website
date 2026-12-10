@@ -8,6 +8,7 @@ import {
   type AdminStudentRequestRow,
 } from "@/lib/admin/student-requests-actions"
 import { formatHm } from "@/lib/admin/student-request-plan"
+import { StaffFlagSummary, flagWord } from "@/components/shared/attendance/StaffFlagSummary"
 import type { AdminCurrentUser } from "@/lib/admin/settings"
 import { PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
@@ -260,7 +261,11 @@ export default function AdminRequestsClient({
 function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequestRow; onClose: () => void }) {
   const router = useRouter()
   const [note, setNote] = useState("")
-  const [clearFlag, setClearFlag] = useState(false)
+  const activeFlagCount = r.activeFlags.length
+  // Approving a flag explanation clears the flags by default (Charles 2026-12-10);
+  // they stay in the session's flag history.
+  const [clearFlag, setClearFlag] = useState(r.plan.kind === "flag" && activeFlagCount > 0)
+  const willClearFlags = r.plan.kind === "flag" && clearFlag && activeFlagCount > 0
   const [decideError, setDecideError] = useState<string | null>(null)
   const [pendingDecision, setPendingDecision] = useState<"approved" | "rejected" | null>(null)
   const [isPending, startTransition] = useTransition()
@@ -271,7 +276,7 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
     setDecideError(null)
     setPendingDecision(decision)
     startTransition(async () => {
-      const res = await adminDecideStudentRequest(r.appealId, decision, note, { clearFlag })
+      const res = await adminDecideStudentRequest(r.appealId, decision, note, { clearFlag: willClearFlags })
       if (!res.ok) {
         setDecideError(res.error)
         setPendingDecision(null)
@@ -373,6 +378,19 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
           {r.requestedTimeIn && row("Requested time in", formatDateTime(r.requestedTimeIn))}
           {r.requestedTimeOut && row("Requested time out", formatDateTime(r.requestedTimeOut))}
           {r.resolutionNote && row("Resolution note", r.resolutionNote)}
+          {r.attendanceSessionId &&
+            (plan.kind === "flag" || activeFlagCount > 0 || r.flagClearances.length > 0) && (
+              <div style={{ borderTop: "1px solid #E5E7EB", paddingTop: 12 }}>
+                <div style={{ fontWeight: 700, color: "#6B7280", fontSize: 14, marginBottom: 6 }}>
+                  Flags on this session
+                </div>
+                <StaffFlagSummary
+                  activeFlags={r.activeFlags}
+                  clearances={r.flagClearances}
+                  currentAppealId={r.appealId}
+                />
+              </div>
+            )}
         </div>
 
         {r.canDecide && (
@@ -404,15 +422,16 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
               )}
             </div>
 
-            {plan.kind === "flag" && (
-              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "#2C2C2A" }}>
+            {plan.kind === "flag" && activeFlagCount > 0 && (
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, color: "#2C2C2A" }}>
                 <input
                   type="checkbox"
                   checked={clearFlag}
                   onChange={(e) => setClearFlag(e.target.checked)}
                   disabled={isPending}
+                  style={{ marginTop: 2 }}
                 />
-                Also clear the flag on this session
+                Clear the {flagWord(activeFlagCount)} on this session (kept in its flag history)
               </label>
             )}
 
@@ -474,7 +493,11 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                     ? "Approve & Apply"
                     : plan.kind === "leader"
                       ? "Approve & Assign Leader"
-                      : "Approve"}
+                      : plan.kind === "flag" && activeFlagCount > 0
+                        ? willClearFlags
+                          ? `Approve & clear ${flagWord(activeFlagCount)}`
+                          : `Approve, keep ${flagWord(activeFlagCount)}`
+                        : "Approve"}
               </button>
             </div>
           </div>

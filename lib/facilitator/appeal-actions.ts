@@ -7,6 +7,7 @@ import { lookupId } from "../lookups"
 import { revalidatePath } from "next/cache"
 import { formatClassLabel } from "@/lib/shared/class-label"
 import type { FlagReason } from "@/lib/attendance/flag-reasons"
+import { fetchFlagClearances } from "@/lib/attendance/session-detail"
 import { notifyStudentOnAppealResolved } from "@/lib/email/notifications"
 import { notifyStudentOnResolutionPush } from "../push/notifications"
 
@@ -19,7 +20,8 @@ type ActionResult<T = void> =
 export type ApproveCorrection = {
   // edit = fix times on an existing session; add = create a missing session;
   // restore = supply the time-out for an auto-voided session (-> corrected);
-  // clear_flag = leave times, clear ALL flags on the session; none = approve only.
+  // clear_flag = leave times, clear ALL flags on the session (kept in its flag
+  // history, attendance_flag_clearance); none = approve only.
   action: "edit" | "add" | "restore" | "clear_flag" | "none"
   attendanceSessionId?: string | null
   sessionDate?: string // YYYY-MM-DD (for add/edit/restore)
@@ -83,6 +85,13 @@ export async function getAdviserPendingRequests(): Promise<
 
     if (error) throw error
 
+    // Flags already cleared on the linked sessions (by this or any request, or
+    // directly). The appeal list above is RLS-filtered to the caller's class.
+    const clearances = await fetchFlagClearances(
+      createSupabaseServiceClient(),
+      (appeals || []).map((app: any) => app.attendance_session_id).filter(Boolean)
+    )
+
     const mapped = (appeals || []).map((app: any) => {
       const student = app.enrollment?.app_user
       const session = app.attendance_session
@@ -120,6 +129,10 @@ export async function getAdviserPendingRequests(): Promise<
               statusCode: session.attendance_session_status?.code ?? null,
             }
           : null,
+        // FlagClearance[] (staff shape), oldest first; [] when no session is linked.
+        flagClearances: app.attendance_session_id
+          ? clearances[app.attendance_session_id] ?? []
+          : [],
         date: app.created_at
           ? new Date(app.created_at).toLocaleDateString("en-US", {
               month: "short",
@@ -313,10 +326,15 @@ export async function approveRequestWithCorrection(
       if (!correction.attendanceSessionId) {
         return { ok: false, error: "Missing session for clear-flag" }
       }
-      const { error } = await service
-        .from("attendance_session")
-        .update({ is_flagged: false, flag_reasons: [] })
-        .eq("attendance_session_id", correction.attendanceSessionId)
+      // Clears the flags AND keeps them in attendance_flag_clearance (who, when,
+      // why, which request). The RPC also refuses a session that isn't this
+      // request's student's. Returns null when there was nothing to clear.
+      const { error } = await service.rpc("clear_session_flags", {
+        p_session_id: correction.attendanceSessionId,
+        p_cleared_by: guard.userId,
+        p_note: correction.resolutionNote ?? null,
+        p_appeal_id: appealId,
+      })
       if (error) throw error
     }
 

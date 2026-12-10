@@ -228,6 +228,140 @@ revoke execute on function public.offsite_flag_reason(text, jsonb, text) from pu
 revoke execute on function public.offsite_flag_reason(text, jsonb, text) from anon;
 revoke execute on function public.offsite_flag_reason(text, jsonb, text) from authenticated;
 
+-- ============================================================
+-- attendance_flag_clearance — history of cleared session flags
+-- (Concern 1, Step 8a). Clearing a flag empties
+-- attendance_session.flag_reasons; this table keeps what was cleared, by whom,
+-- when, why (note) and for which request (appeal_id), so the student, the
+-- facilitator and the admin can still see it. One row per clear; a session
+-- flagged → cleared → flagged again → cleared has two rows.
+--
+-- Append-only: rows are never edited. The one allowed UPDATE is the FK's own
+-- "on delete set null" when the linked request is deleted. Deletes happen only
+-- through the cascade from attendance_session (dev teardown).
+--
+-- Written only by clear_session_flags() (service role). Readable through RLS by
+-- the session's facilitator and admins only — cleared_flag_reasons hold staff
+-- text and meta (device ids, IPs); students get student wording through server
+-- actions (attendance_session_details → toStudentView in TS).
+-- ============================================================
+create table if not exists public.attendance_flag_clearance (
+  attendance_flag_clearance_id uuid primary key default gen_random_uuid(),
+  attendance_session_id        uuid not null
+                               references public.attendance_session(attendance_session_id) on delete cascade,
+  cleared_flag_reasons         jsonb not null,  -- the session's flag_reasons at the moment it was cleared
+  note                         text,            -- why it was cleared (the request's resolution note, or a direct note)
+  appeal_id                    uuid references public.appeal(appeal_id) on delete set null,
+  cleared_by_user_id           uuid not null references public.app_user(app_user_id),
+  cleared_at                   timestamptz not null default now(),
+  constraint attendance_flag_clearance_reasons_nonempty
+    check (case when jsonb_typeof(cleared_flag_reasons) = 'array'
+                then jsonb_array_length(cleared_flag_reasons) > 0
+                else false end)
+);
+
+create index if not exists attendance_flag_clearance_session_idx
+  on public.attendance_flag_clearance(attendance_session_id, cleared_at);
+create index if not exists attendance_flag_clearance_appeal_idx
+  on public.attendance_flag_clearance(appeal_id);
+create index if not exists attendance_flag_clearance_cleared_by_idx
+  on public.attendance_flag_clearance(cleared_by_user_id);
+
+create or replace function public.block_attendance_flag_clearance_update()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  -- The FK's "on delete set null" (linked request deleted) is the only allowed change.
+  if new.appeal_id is null
+     and (to_jsonb(old) - 'appeal_id') = (to_jsonb(new) - 'appeal_id') then
+    return new;
+  end if;
+  raise exception 'attendance_flag_clearance is append-only; clear again to add a new row';
+end;
+$$;
+
+drop trigger if exists attendance_flag_clearance_no_update on public.attendance_flag_clearance;
+create trigger attendance_flag_clearance_no_update
+  before update on public.attendance_flag_clearance
+  for each row execute function public.block_attendance_flag_clearance_update();
+
+alter table public.attendance_flag_clearance enable row level security;
+
+drop policy if exists attendance_flag_clearance_read on public.attendance_flag_clearance;
+create policy attendance_flag_clearance_read on public.attendance_flag_clearance
+  for select to authenticated
+  using (exists (
+    select 1 from public.attendance_session a
+    where a.attendance_session_id = attendance_flag_clearance.attendance_session_id
+      and public.app_advises_enrollment(a.enrollment_id)
+  ));
+
+-- No client writes (RLS has no write policy either; this also covers TRUNCATE,
+-- which RLS does not).
+revoke insert, update, delete, truncate on public.attendance_flag_clearance from anon, authenticated;
+
+-- clear_session_flags — clears a session's flags and records them in
+-- attendance_flag_clearance, in one transaction. Returns the new history row's
+-- id, or null when the session had no flags (nothing to clear).
+--   p_cleared_by — the facilitator/admin doing it (the caller checks they may)
+--   p_note       — why; blank becomes null
+--   p_appeal_id  — the request this approves, if any; must belong to the
+--                  session's enrollment
+-- Service role only: callers authorize first (assertAdvisesAppeal in TS).
+create or replace function public.clear_session_flags(
+  p_session_id uuid,
+  p_cleared_by uuid,
+  p_note       text default null,
+  p_appeal_id  uuid default null
+)
+returns uuid
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+  v_reasons    jsonb;
+  v_enrollment uuid;
+  v_id         uuid;
+begin
+  -- Lock the row so a flag added by a concurrent time-out is not lost.
+  select a.flag_reasons, a.enrollment_id
+    into v_reasons, v_enrollment
+  from public.attendance_session a
+  where a.attendance_session_id = p_session_id
+  for update;
+
+  if not found then
+    raise exception 'attendance session % not found', p_session_id;
+  end if;
+
+  if p_appeal_id is not null and not exists (
+    select 1 from public.appeal ap
+    where ap.appeal_id = p_appeal_id and ap.enrollment_id = v_enrollment
+  ) then
+    raise exception 'request % is not about this student''s attendance', p_appeal_id;
+  end if;
+
+  if jsonb_typeof(v_reasons) is distinct from 'array' or jsonb_array_length(v_reasons) = 0 then
+    return null;
+  end if;
+
+  insert into public.attendance_flag_clearance
+    (attendance_session_id, cleared_flag_reasons, note, appeal_id, cleared_by_user_id)
+  values
+    (p_session_id, v_reasons, nullif(btrim(p_note), ''), p_appeal_id, p_cleared_by)
+  returning attendance_flag_clearance_id into v_id;
+
+  update public.attendance_session
+     set is_flagged = false, flag_reasons = '[]'::jsonb
+   where attendance_session_id = p_session_id;
+
+  return v_id;
+end;
+$$;
+
+revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from public;
+revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from anon;
+revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from authenticated;
+
 -- attendance_session_details — every session of one enrollment, with the full
 -- time-in / time-out picture, as a jsonb array ordered by started_at. The single
 -- source the facilitator, student and admin session views are built from.
@@ -258,6 +392,15 @@ revoke execute on function public.offsite_flag_reason(text, jsonb, text) from au
 -- sites: all active sites of the enrollment's class (site_id, label, lat, lng,
 -- radius_m, is_assigned — true for the student's own site, which proximity is
 -- judged against when set; see site_proximity).
+--
+-- flag_history: flags cleared earlier (attendance_flag_clearance), oldest first:
+--   clearance_id, cleared_at, cleared_by (name), cleared_by_role (role code),
+--   note, appeal_id, reasons (the cleared flag_reasons, staff shape)
+--
+-- requests: requests (appeals) linked to the session, oldest first:
+--   appeal_id, type (appeal_type code), title, status (code), status_name,
+--   has_requested_times (false = a flag explanation), created_at, resolved_at,
+--   resolution_note
 create or replace function public.attendance_session_details(p_enrollment_id uuid)
 returns jsonb
 language sql stable
@@ -364,6 +507,44 @@ set search_path = public, pg_temp as $$
       and  et.code = 'correction'
     group by ae.attendance_session_id
   ),
+  fh as (
+    select c.attendance_session_id,
+           jsonb_agg(jsonb_build_object(
+             'clearance_id',    c.attendance_flag_clearance_id,
+             'cleared_at',      c.cleared_at,
+             'cleared_by',      u.full_name,
+             'cleared_by_role', r.code,
+             'note',            c.note,
+             'appeal_id',       c.appeal_id,
+             'reasons',         c.cleared_flag_reasons)
+             order by c.cleared_at, c.attendance_flag_clearance_id) as items
+    from   public.attendance_session a
+    join   public.attendance_flag_clearance c on c.attendance_session_id = a.attendance_session_id
+    left join public.app_user u on u.app_user_id = c.cleared_by_user_id
+    left join public.role     r on r.role_id     = u.role_id
+    where  a.enrollment_id = p_enrollment_id
+    group by c.attendance_session_id
+  ),
+  rq as (
+    select ap.attendance_session_id,
+           jsonb_agg(jsonb_build_object(
+             'appeal_id',           ap.appeal_id,
+             'type',                aty.code,
+             'title',               ap.title,
+             'status',              ast.code,
+             'status_name',         ast.name,
+             'has_requested_times', (ap.requested_time_in is not null or ap.requested_time_out is not null),
+             'created_at',          ap.created_at,
+             'resolved_at',         ap.resolved_at,
+             'resolution_note',     ap.resolution_note)
+             order by ap.created_at, ap.appeal_id) as items
+    from   public.attendance_session a
+    join   public.appeal        ap  on ap.attendance_session_id = a.attendance_session_id
+    join   public.appeal_status ast on ast.appeal_status_id     = ap.appeal_status_id
+    left join public.appeal_type aty on aty.appeal_type_id      = ap.appeal_type_id
+    where  a.enrollment_id = p_enrollment_id
+    group by ap.attendance_session_id
+  ),
   blank as (
     select jsonb_build_object(
              'event_at', null, 'source', null, 'recorded_by', null,
@@ -391,7 +572,9 @@ set search_path = public, pg_temp as $$
                             else jsonb_build_object('at', a.ended_at)
                                  || coalesce(tout.obj, b.obj || coalesce(c.last_corr, '{}'::jsonb))
                        end,
-           'sites',           sl.sites
+           'sites',           sl.sites,
+           'flag_history',    coalesce(fh.items, '[]'::jsonb),
+           'requests',        coalesce(rq.items, '[]'::jsonb)
          ) order by a.started_at, a.attendance_session_id), '[]'::jsonb)
   from   public.attendance_session a
   join   public.attendance_session_status st on st.attendance_session_status_id = a.attendance_session_status_id
@@ -400,6 +583,8 @@ set search_path = public, pg_temp as $$
   left join ev   ti   on ti.attendance_session_id   = a.attendance_session_id and ti.type_code   = 'time_in'
   left join ev   tout on tout.attendance_session_id = a.attendance_session_id and tout.type_code = 'time_out'
   left join corr c    on c.attendance_session_id    = a.attendance_session_id
+  left join fh        on fh.attendance_session_id   = a.attendance_session_id
+  left join rq        on rq.attendance_session_id   = a.attendance_session_id
   where  a.enrollment_id = p_enrollment_id;
 $$;
 
