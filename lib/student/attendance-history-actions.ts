@@ -6,6 +6,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { resolveActiveStudentEnrollment } from "@/lib/student/enrollment"
 import { lookupId } from "@/lib/lookups"
 import { manilaDateKey, manilaClock, formatDate } from "@/lib/student/leader/scan-history"
+import { STUDENT_VISIBLE_FLAG_CODES } from "@/lib/attendance/flag-reasons"
 
 export type AttendanceHistoryRow = {
   attendanceSessionId: string
@@ -113,8 +114,11 @@ export async function getMyAttendanceHistory(): Promise<ActionResult> {
           : manilaClock(s.started_at),
         timeOut: s.ended_at ? manilaClock(s.ended_at) : "—",
         hours,
-        // Students only ever see the off-site label — fraud flag codes are facilitator-only.
-        site: ((s.flag_reasons ?? []) as { code?: string }[]).some((r) => r.code === "offsite")
+        // Students only ever see the off-site label, and only for student-visible codes
+        // (STUDENT_VISIBLE_FLAG_CODES) — the other flag codes are facilitator-only.
+        site: ((s.flag_reasons ?? []) as { code?: string }[]).some((r) =>
+          STUDENT_VISIBLE_FLAG_CODES.has(r.code ?? "")
+        )
           ? `${siteLabel} (Off-site)`
           : siteLabel,
       }
@@ -197,8 +201,10 @@ export async function getMySessionsForRequest(): Promise<
         timeInLabel: manilaClock(s.started_at),
         timeOutLabel: manilaClock(s.ended_at),
         statusCode: s.attendance_session_status?.code ?? "",
-        // off-site only — fraud flag codes are facilitator-only
-        isFlagged: ((s.flag_reasons ?? []) as { code?: string }[]).some((r) => r.code === "offsite"),
+        // student-visible codes only (STUDENT_VISIBLE_FLAG_CODES) — the rest are facilitator-only
+        isFlagged: ((s.flag_reasons ?? []) as { code?: string }[]).some((r) =>
+          STUDENT_VISIBLE_FLAG_CODES.has(r.code ?? "")
+        ),
       }))
       // in-progress ('open') sessions aren't correctable via a request
       .filter((r) => r.statusCode && r.statusCode !== "open")

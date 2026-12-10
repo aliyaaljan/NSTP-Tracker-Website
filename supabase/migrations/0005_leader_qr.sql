@@ -186,6 +186,48 @@ revoke execute on function public.site_proximity(uuid, numeric, numeric) from pu
 revoke execute on function public.site_proximity(uuid, numeric, numeric) from anon;
 revoke execute on function public.site_proximity(uuid, numeric, numeric) from authenticated;
 
+-- offsite_flag_reason — the flag_reasons entry for an off-site time-in / time-out,
+-- built in one place for record_attendance_scan, record_leader_time_in and
+-- record_self_time_out (Business Rule #2: advisory only, never blocks).
+--
+--   p_event — 'time_in' or 'time_out' → code offsite_time_in / offsite_time_out
+--   p_prox  — a site_proximity() result for the GPS point being judged
+--   p_at    — the reason's ISO timestamp (the RPCs' v_at)
+--
+-- Returns NULL when there's nothing to flag: on site, no GPS (p_prox NULL), or a
+-- class with no sites (on_site NULL). Otherwise {code, message, at, meta}, with
+-- meta = the full site_proximity result. Messages (confirmed by Charles 2026-12-10):
+--   "Timed in ~750 m away from UP Baguio Social Hall."
+--   "Timed in at UP Baguio Main Campus, ~390 m from assigned site UP Baguio Social Hall."
+create or replace function public.offsite_flag_reason(
+  p_event text, p_prox jsonb, p_at text
+) returns jsonb
+language sql immutable
+set search_path = public, pg_temp as $$
+  select case
+    when p_event not in ('time_in', 'time_out')
+         or p_prox is null
+         or coalesce((p_prox->>'on_site')::boolean, true)
+      then null
+    else jsonb_build_object(
+      'code',    'offsite_' || p_event,
+      'message', case p_event when 'time_in' then 'Timed in' else 'Timed out' end
+                 || case when p_prox->>'at_other_site_label' is not null
+                         then ' at ' || (p_prox->>'at_other_site_label')
+                              || ', ~' || (p_prox->>'distance_outside_m')
+                              || ' m from assigned site ' || (p_prox->>'site_label') || '.'
+                         else ' ~' || (p_prox->>'distance_outside_m')
+                              || ' m away from ' || (p_prox->>'site_label') || '.'
+                    end,
+      'at',      p_at,
+      'meta',    p_prox)
+  end;
+$$;
+
+revoke execute on function public.offsite_flag_reason(text, jsonb, text) from public;
+revoke execute on function public.offsite_flag_reason(text, jsonb, text) from anon;
+revoke execute on function public.offsite_flag_reason(text, jsonb, text) from authenticated;
+
 -- attendance_session_details — every session of one enrollment, with the full
 -- time-in / time-out picture, as a jsonb array ordered by started_at. The single
 -- source the facilitator, student and admin session views are built from.
@@ -485,7 +527,9 @@ grant  execute on function public.get_leader_section_dashboard() to authenticate
 --    token row — never the QR payload's enrollment or section fields. The
 --    student's device/location snapshot at generation time comes from
 --    qr_current_token.generated_meta (returned by the CAS UPDATE below);
---    p_scan_meta carries the scanner's.
+--    p_scan_meta carries the scanner's. The off-site time-in check
+--    (offsite_time_in) judges the student's own QR-generation GPS against
+--    their site via site_proximity().
 -- ============================================================
 drop function if exists public.record_attendance_scan(uuid, text, uuid, jsonb, jsonb);
 
@@ -527,6 +571,7 @@ declare
   v_matches        jsonb;
   v_dist           numeric;
   v_allowed        numeric;
+  v_reason         jsonb;
 begin
   select attendance_event_type_id     into v_type_time_in from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_qr    from public.attendance_event_source   where code = 'qr_scan';
@@ -616,8 +661,8 @@ begin
   v_scan_lng    := (p_scan_meta->>'longitude')::numeric;
   v_scan_acc    := (p_scan_meta->>'accuracy_meter')::numeric;
 
-  -- ── Fraud rules R1–R3 run BEFORE inserting the new event so lookups can't
-  -- self-match. Advisory only: they add reasons, never abort the scan.
+  -- ── Fraud rules R1–R3 + the offsite_time_in check run BEFORE inserting the new
+  -- event so lookups can't self-match. Advisory only: they add reasons, never abort the scan.
   -- Only QR time-ins (source qr_scan) carry generated_* device meta — the
   -- source filter keeps seeded/manual events from ever matching.
 
@@ -731,6 +776,14 @@ begin
         'at', v_at,
         'meta', jsonb_build_object('distance_m', round(v_dist)::int, 'allowed_m', round(v_allowed)::int)));
     end if;
+  end if;
+
+  -- offsite_time_in: the student's QR-generation GPS is off their site (assigned
+  -- site if set, else any class site). No GPS or no sites → no flag.
+  v_reason := public.offsite_flag_reason(
+                'time_in', public.site_proximity(p_enrollment_id, v_gen_lat, v_gen_lng), v_at);
+  if v_reason is not null then
+    v_reasons := v_reasons || jsonb_build_array(v_reason);
   end if;
 
   -- Open the attendance session (flags included so the CHECK constraint holds)
@@ -851,6 +904,8 @@ revoke execute on function public.record_attendance_scan(uuid, text, uuid, jsonb
 --    p_actor:         the leader's user id (from the validated session).
 --    Authz re-verified in SQL: p_actor must own p_enrollment_id with
 --    is_student_leader = true and status active.
+--    The off-site time-in check (offsite_time_in) judges the leader's own GPS
+--    (p_meta) against their site via site_proximity(); advisory only.
 -- ============================================================
 create or replace function public.record_leader_time_in(
   p_enrollment_id uuid,
@@ -866,6 +921,9 @@ declare
   v_active_status  uuid;
   v_session_id     uuid;
   v_effective_at   timestamptz;
+  v_at             text;
+  v_reasons        jsonb := '[]'::jsonb;
+  v_reason         jsonb;
 begin
   select attendance_event_type_id     into v_type_time_in  from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_leader  from public.attendance_event_source   where code = 'self_leader';
@@ -895,15 +953,33 @@ begin
   end if;
 
   v_effective_at := now();
+  v_at           := to_char(v_effective_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
 
+  -- offsite_time_in: the leader's own GPS is off their site (assigned site if set,
+  -- else any class site). No GPS or no sites → no flag.
+  v_reason := public.offsite_flag_reason(
+                'time_in',
+                public.site_proximity(p_enrollment_id,
+                                      (p_meta->>'latitude')::numeric,
+                                      (p_meta->>'longitude')::numeric),
+                v_at);
+  if v_reason is not null then
+    v_reasons := v_reasons || jsonb_build_array(v_reason);
+  end if;
+
+  -- Flags included so the CHECK constraint (is_flagged = reasons non-empty) holds.
   insert into public.attendance_session (
     enrollment_id,
     attendance_session_status_id,
-    started_at
+    started_at,
+    is_flagged,
+    flag_reasons
   ) values (
     p_enrollment_id,
     v_status_open,
-    v_effective_at
+    v_effective_at,
+    jsonb_array_length(v_reasons) > 0,
+    v_reasons
   ) returning attendance_session_id into v_session_id;
 
   insert into public.attendance_event (
@@ -978,12 +1054,11 @@ declare
   v_open_session   uuid;
   v_effective_at   timestamptz;
   v_rows_closed    int;
-  v_section_id     uuid;
   v_lat            numeric;
   v_lng            numeric;
   v_at             text;
   v_reasons        jsonb := '[]'::jsonb;
-  v_offsite        record;
+  v_reason         jsonb;
   v_actor_device   text;
   v_actor_dev_new  boolean;
   v_actor_devtype  text;
@@ -1038,39 +1113,15 @@ begin
   v_effective_at := now();
   v_at           := to_char(v_effective_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
 
-  -- R5 offsite (Business Rule #2): flag when the reported GPS point is outside ALL
-  -- of the section's active geofences. Advisory only — the session still closes
-  -- and counts. No GPS or no geofences → no flag.
+  -- offsite_time_out (Business Rule #2): the reported GPS point is off the student's
+  -- site (assigned site if set, else any class site — see site_proximity). Advisory
+  -- only — the session still closes and counts. No GPS or no sites → no flag.
   v_lat := (p_meta->>'latitude')::numeric;
   v_lng := (p_meta->>'longitude')::numeric;
-  if v_lat is not null and v_lng is not null then
-    select e.section_id into v_section_id
-    from   public.enrollment e
-    where  e.enrollment_id = p_enrollment_id;
-
-    select count(*)                                            as total,
-           count(*) filter (where g.dist_m <= g.radius_meter)  as inside,
-           round(min(g.dist_m))::int                           as min_dist,
-           (array_agg(g.label order by g.dist_m))[1]           as nearest_label
-    into   v_offsite
-    from (
-      select coalesce(sg.label, 'site') as label,
-             sg.radius_meter,
-             public.haversine_m(sg.center_latitude, sg.center_longitude, v_lat, v_lng) as dist_m
-      from public.section_geofence sg
-      where sg.section_id = v_section_id
-        and sg.is_active
-    ) g;
-
-    if v_offsite.total > 0 and v_offsite.inside = 0 then
-      v_reasons := v_reasons || jsonb_build_array(jsonb_build_object(
-        'code', 'offsite',
-        'message', 'Timed out ~' || v_offsite.min_dist
-                   || ' m from the nearest site (' || v_offsite.nearest_label || ').',
-        'at', v_at,
-        'meta', jsonb_build_object('distance_m', v_offsite.min_dist,
-                                   'nearest_label', v_offsite.nearest_label)));
-    end if;
+  v_reason := public.offsite_flag_reason(
+                'time_out', public.site_proximity(p_enrollment_id, v_lat, v_lng), v_at);
+  if v_reason is not null then
+    v_reasons := v_reasons || jsonb_build_array(v_reason);
   end if;
 
   -- R4 timeout_device_mismatch: the time-out actor's device differs from the device
