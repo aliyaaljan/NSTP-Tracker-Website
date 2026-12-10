@@ -1,6 +1,6 @@
 "use client"
 
-// Attendance → History tab (Concern 1 Step 5). Lists the student's counted
+// Attendance → History tab (Concern 1 Step 5). Lists all the student's
 // sessions; moved here from the Profile page, which now shows only the latest 5.
 // ?date=YYYY-MM-DD (from the dashboard calendar / time-out banner) jumps to and
 // highlights that day (Step 6).
@@ -139,6 +139,7 @@ function AttendanceHistoryContent() {
             isSmallMobile={isSmallMobile}
             isTablet={isTablet}
             highlightDate={highlightDate}
+            classLabel={profile.sectionName}
           />
         </main>
       </div>

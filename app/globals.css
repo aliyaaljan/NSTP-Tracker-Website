@@ -27,3 +27,13 @@ html, body {
   height: 100%;
   width: 100%;
 }
+
+/* Session map pins (components/shared/attendance/SessionMap.tsx): only the
+ * visible pin head takes taps, so a leaning pin's empty square box never
+ * covers the other pin. Beats Leaflet's .leaflet-marker-icon.leaflet-interactive. */
+.leaflet-marker-icon.leaflet-interactive.nstp-session-pin {
+  pointer-events: none;
+}
+.nstp-session-pin .nstp-pin-head {
+  pointer-events: auto;
+}

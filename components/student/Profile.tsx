@@ -739,6 +739,7 @@ export default function Profile({ Sidebar, classTypeBadge = false }: ProfileProp
             isMobile={isMobile}
             isSmallMobile={isSmallMobile}
             isTablet={isTablet}
+            classLabel={sectionName}
           />
         </div>
       </main>
