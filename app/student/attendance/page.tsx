@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react"
 import { Montserrat } from "next/font/google"
 import { QRCodeSVG } from "qrcode.react"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
-import ProfilePill from "@/components/shared/StudentProfilePill"
+import AttendanceHeader from "@/components/student/AttendanceHeader"
 import AttendanceSessionCard from "@/components/shared/AttendanceSessionCard"
 import { generateQrToken, getMyOpenSession, recordStudentTimeOut, recordLeaderTimeIn, recordLeaderTimeOut } from "@/lib/attendance/qr-actions"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
@@ -15,7 +15,6 @@ import {
 } from "@/lib/attendance/realtime"
 import { playSuccessSound, primeAudio } from "@/lib/attendance/sounds"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
-import { getInitials } from "@/lib/student/dashboard-view"
 import { manilaClock } from "@/lib/student/leader/scan-history"
 import {
   KpiStatCard,
@@ -515,23 +514,6 @@ export default function QRGenerationPage() {
           transition: padding 0.3s ease;
         }
 
-        .qr-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 12px;
-          flex-wrap: wrap;
-          margin-bottom: 24px;
-        }
-
-        .qr-title {
-          font-size: 34px;
-          font-weight: 800;
-          color: #7B1113;
-          margin: 0;
-          letter-spacing: -0.01em;
-        }
-
         .qr-box{
           position: relative;
           overflow: hidden;
@@ -796,15 +778,11 @@ export default function QRGenerationPage() {
         /* Tablet: 768px to 1023px */
         @media (min-width: 768px) and (max-width: 1023px) {
           .qr-main { padding: 28px 20px 28px 125px !important; }
-          .qr-title { font-size: 28px; }
-          .qr-header { margin-bottom: 24px; }
         }
 
         @media (min-width: 768px) and (max-width: 1366px) and (min-height: 1024px) {
           .qr-main { padding: 34px 40px 34px 130px !important; }
-          .qr-title { font-size: 32px; }
-          .qr-header { margin-bottom: 28px; }
-          
+
           .attendance-stat-card .db-kpi-value {
             font-size: 34px !important;
             line-height: 1.2 !important;
@@ -828,9 +806,7 @@ export default function QRGenerationPage() {
         /* Mobile: 767px and below */
         @media (max-width: 767px) {
           .qr-main { margin-left: 0 !important; padding: 20px 16px 110px 16px !important; }
-          .qr-header { gap: 12px; align-items: center; margin-bottom: 16px; }
-          .qr-title { font-size: 28px; padding-top: clamp(43px, 0.5vw, 20px); }
-          
+
           .qr-box {
             min-height: 580px;
             padding: 20px;
@@ -895,8 +871,6 @@ export default function QRGenerationPage() {
             font-size: 11px;
           }
           
-          .profile-pill-wrapper { display: none; }
-
           .attendance-stat-card .db-kpi-card {
             padding: 18px !important;
             height: auto !important;
@@ -920,7 +894,6 @@ export default function QRGenerationPage() {
 
         /* Small mobile: 480px and below */
         @media (max-width: 480px) {
-          .qr-title { font-size: 24px; }
           .qr-main { padding: 20px 16px 110px 16px !important; }
           
           .qr-card {
@@ -1008,9 +981,7 @@ export default function QRGenerationPage() {
         /* Tablet view */
         @media (min-width: 768px) and (max-width: 1023px) and (max-height: 1023px) {
           .qr-main { padding: 28px 20px 28px 125px !important; }
-          .qr-title { font-size: 28px; }
           .qr-box { margin-top: 30px; }
-          .qr-header { margin-bottom: 24px; }
           
           .attendance-stat-card .db-kpi-card {
             padding: 18px !important;
@@ -1030,12 +1001,6 @@ export default function QRGenerationPage() {
           
           .attendance-stat-card .db-kpi-icon {
             font-size: 18px !important;
-          }
-        }
-
-        @media (min-width: 768px) {
-          .profile-pill-wrapper {
-            display: block;
           }
         }
 
@@ -1111,20 +1076,7 @@ export default function QRGenerationPage() {
             marginTop: isMobile ? '0px' : 0,
           }}
         >
-          <div className="qr-header">
-            <h1 className="qr-title">
-              Attendance
-            </h1>
-
-            <div className="profile-pill-wrapper">
-              <ProfilePill
-                name={profile.fullName}
-                initials={getInitials(profile.fullName)}
-                section={profile.sectionName}
-                avatarUrl={profile.avatarUrl}
-              />
-            </div>
-          </div>
+          <AttendanceHeader active="time" profile={profile} />
 
           {isStudentLeader && (
             <>

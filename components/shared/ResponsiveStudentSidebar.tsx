@@ -306,6 +306,8 @@ export default function StudentSidebar({
   function isItemActive(item: NavItem) {
     return (
       pathname === item.href ||
+      // Sub-pages keep their section lit (e.g. /student/attendance/history → Attendance).
+      pathname.startsWith(item.href + "/") ||
       (!isAdminMode &&
         item.label === "Dashboard" &&
         (pathname === "/student/dashboard" || pathname === "/student"))
