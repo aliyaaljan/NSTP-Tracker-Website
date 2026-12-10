@@ -96,61 +96,88 @@ revoke execute on function public.haversine_m(numeric,numeric,numeric,numeric) f
 revoke execute on function public.haversine_m(numeric,numeric,numeric,numeric) from anon;
 grant  execute on function public.haversine_m(numeric,numeric,numeric,numeric) to authenticated;
 
--- site_proximity — how far a GPS point is from a class's active sites
--- (section_geofence rows). Shared by the attendance RPCs' off-site checks and
--- by attendance_session_details() for display, so "On site" / "~X m away from
--- {site}" is computed once, the same way, everywhere.
+-- site_proximity — is a GPS point at the student's site, and if not, how far off?
+-- Shared by the attendance RPCs' off-site checks and by attendance_session_details()
+-- for display, so "On site" / "~X m away from {site}" is computed once, the same
+-- way, everywhere.
 --
---   on_site            — the point is inside at least one active site's radius
---   distance_outside_m — 0 when on site; otherwise (center distance − radius) to
---                        the nearest site's EDGE, rounded to 10 m, minimum 10
---                        (so an off-site point never reads "~0 m away")
---   nearest_label      — the site the point is in (nearest center among the sites
---                        containing it) or, when off site, the site whose edge is
---                        nearest
---   site_count         — number of active sites; 0 → no judgment (on_site,
---                        distance_outside_m and nearest_label are all null)
+-- Which site the point is judged against (user decision, 2026-12-10):
+--   • The enrollment has an assigned site (enrollment.assigned_geofence_id, active
+--     and in the enrollment's class) → ONLY that site counts. Standing inside a
+--     different site of the same class is off-site; at_other_site_label names it.
+--   • No assigned site → any active site of the class counts. When off all of
+--     them, the site whose EDGE is nearest is named (that's the distance shown).
+--
+--   on_site             — inside the judged site's radius (dist <= radius_meter, as R5)
+--   distance_outside_m  — 0 when on site; otherwise (center distance − radius) to the
+--                         judged site's edge, rounded to 10 m, minimum 10 (so an
+--                         off-site point never reads "~0 m away")
+--   site_id, site_label — the judged site: the assigned site; or, with no assignment,
+--                         the site the point is in (nearest center) / nearest edge
+--   basis               — 'assigned' or 'class' (which rule above applied)
+--   at_other_site_label — basis 'assigned' and off site, but inside another active
+--                         site of the class (nearest center) → its label; else null
+--   site_count          — number of active class sites; 0 → no judgment (every
+--                         other key is null)
 --
 -- Returns NULL when lat or lng is null (no GPS → nothing to judge).
--- Logic lifted from R5 in record_self_time_out (inside = dist <= radius_meter).
 create or replace function public.site_proximity(
-  p_section_id uuid, p_lat numeric, p_lng numeric
+  p_enrollment_id uuid, p_lat numeric, p_lng numeric
 ) returns jsonb
 language sql stable
 set search_path = public, pg_temp as $$
+  with g as (
+    select sg.section_geofence_id,
+           coalesce(sg.label, 'site') as label,
+           sg.radius_meter,
+           d.dist_m,
+           coalesce(d.dist_m <= sg.radius_meter, false)                   as inside,
+           coalesce(sg.section_geofence_id = e.assigned_geofence_id, false) as is_assigned
+    from   public.enrollment e
+    join   public.section_geofence sg on sg.section_id = e.section_id and sg.is_active
+    cross join lateral (
+      select public.haversine_m(sg.center_latitude, sg.center_longitude, p_lat, p_lng) as dist_m
+    ) d
+    where  e.enrollment_id = p_enrollment_id
+  ),
+  judged as (
+    -- The assigned site if there is one; otherwise the site the point is in
+    -- (nearest center), else the site with the nearest edge.
+    select *
+    from   g
+    order by is_assigned desc,
+             inside desc,
+             case when inside then dist_m else dist_m - radius_meter end,
+             section_geofence_id
+    limit 1
+  )
   select case
     when p_lat is null or p_lng is null then null
+    when not exists (select 1 from g) then jsonb_build_object(
+      'on_site',             null,
+      'distance_outside_m',  null,
+      'site_id',             null,
+      'site_label',          null,
+      'basis',               null,
+      'at_other_site_label', null,
+      'site_count',          0)
     else (
-      select case
-        when count(*) = 0 then jsonb_build_object(
-          'on_site',            null,
-          'distance_outside_m', null,
-          'nearest_label',      null,
-          'site_count',         0)
-        else jsonb_build_object(
-          'on_site',            bool_or(g.inside),
-          'distance_outside_m', case when bool_or(g.inside) then 0
-                                     else greatest(10, round(min(g.dist_m - g.radius_meter) / 10) * 10)::int
-                                end,
-          'nearest_label',      (array_agg(g.label order by g.inside desc,
-                                                            case when g.inside then g.dist_m
-                                                                 else g.dist_m - g.radius_meter end,
-                                                            g.section_geofence_id))[1],
-          'site_count',         count(*))
-      end
-      from (
-        select sg.section_geofence_id,
-               coalesce(sg.label, 'site') as label,
-               sg.radius_meter,
-               d.dist_m,
-               d.dist_m <= sg.radius_meter as inside
-        from   public.section_geofence sg
-        cross join lateral (
-          select public.haversine_m(sg.center_latitude, sg.center_longitude, p_lat, p_lng) as dist_m
-        ) d
-        where  sg.section_id = p_section_id
-          and  sg.is_active
-      ) g
+      select jsonb_build_object(
+        'on_site',             j.inside,
+        'distance_outside_m',  case when j.inside then 0
+                                    else greatest(10, round((j.dist_m - j.radius_meter) / 10) * 10)::int
+                               end,
+        'site_id',             j.section_geofence_id,
+        'site_label',          j.label,
+        'basis',               case when j.is_assigned then 'assigned' else 'class' end,
+        'at_other_site_label', case when j.is_assigned and not j.inside then (
+                                 select o.label from g o
+                                 where  o.inside and not o.is_assigned
+                                 order by o.dist_m, o.section_geofence_id
+                                 limit 1)
+                               end,
+        'site_count',          (select count(*) from g))
+      from judged j
     )
   end;
 $$;
@@ -186,23 +213,26 @@ revoke execute on function public.site_proximity(uuid, numeric, numeric) from au
 --   scanner     — {lat, lng, accuracy_m, device} of the scanning phone; null for
 --                 self-recorded events and events without scanner data
 --
--- sites: all active sites of the enrollment's class (site_id, label, lat, lng, radius_m).
+-- sites: all active sites of the enrollment's class (site_id, label, lat, lng,
+-- radius_m, is_assigned — true for the student's own site, which proximity is
+-- judged against when set; see site_proximity).
 create or replace function public.attendance_session_details(p_enrollment_id uuid)
 returns jsonb
 language sql stable
 set search_path = public, pg_temp as $$
   with enr as (
-    select e.section_id
+    select e.section_id, e.assigned_geofence_id
     from   public.enrollment e
     where  e.enrollment_id = p_enrollment_id
   ),
   site_list as (
     select coalesce(jsonb_agg(jsonb_build_object(
-             'site_id',  g.section_geofence_id,
-             'label',    g.label,
-             'lat',      g.center_latitude,
-             'lng',      g.center_longitude,
-             'radius_m', g.radius_meter)
+             'site_id',     g.section_geofence_id,
+             'label',       g.label,
+             'lat',         g.center_latitude,
+             'lng',         g.center_longitude,
+             'radius_m',    g.radius_meter,
+             'is_assigned', coalesce(g.section_geofence_id = enr.assigned_geofence_id, false))
            order by g.label, g.section_geofence_id), '[]'::jsonb) as sites
     from   enr
     join   public.section_geofence g on g.section_id = enr.section_id and g.is_active
@@ -220,7 +250,7 @@ set search_path = public, pg_temp as $$
              'lat',         o.lat,
              'lng',         o.lng,
              'accuracy_m',  o.acc,
-             'proximity',   public.site_proximity((select section_id from enr), o.lat, o.lng),
+             'proximity',   public.site_proximity(p_enrollment_id, o.lat, o.lng),
              'device',      case when coalesce(o.devtype, o.browser, o.os, o.device_id, host(o.ip)) is null
                                  then null
                                  else jsonb_build_object(
