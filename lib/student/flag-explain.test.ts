@@ -8,7 +8,13 @@ import {
   explainPickerLabel,
   explainPrompt,
   explainTitle,
+  EXPLAIN_OUTCOME_LABELS,
+  EXPLAIN_OUTCOME_TONES,
+  flagMarkerLabel,
   flagQuestion,
+  flagStatusTag,
+  flagToneCounts,
+  statusTone,
   needsExplanation,
   requestHref,
   sessionExplainSummary,
@@ -135,9 +141,18 @@ describe("sessionExplainSummary — several flags", () => {
       ["device_changed", "explain"],
       ["scan_distance", "approved_kept"],
     ])
-    expect(s.toExplain).toEqual(["device_changed"])
+    expect(s.toExplain).toEqual(["device_changed", "scan_distance"])
     expect(s.pending).toEqual(["offsite_time_in"])
     expect(s.kept).toEqual(["scan_distance"])
+  })
+
+  it("counts a flag kept after review as still to explain (it can be explained again)", () => {
+    const kept = req({ status: "approved", flag_codes: ["device_changed"] })
+    expect(sessionExplainSummary(flags, [kept]).toExplain).toEqual([
+      "offsite_time_in",
+      "device_changed",
+      "scan_distance",
+    ])
   })
 
   it("counts a declined flag as still to explain", () => {
@@ -176,9 +191,10 @@ describe("needsExplanation", () => {
     const flags = [flag("offsite_time_in"), flag("device_changed")]
     expect(needsExplanation(sessionExplainSummary(flags, []))).toBe(true)
     expect(needsExplanation(sessionExplainSummary(flags, [req()]))).toBe(false)
+    // kept after review: the student can explain it again
     expect(
       needsExplanation(sessionExplainSummary(flags, [req({ status: "approved" })]))
-    ).toBe(false)
+    ).toBe(true)
     expect(needsExplanation(sessionExplainSummary([], []))).toBe(false)
   })
 })
@@ -215,10 +231,10 @@ describe("explainPickerLabel", () => {
     )
   })
 
-  it("says reviewed when every flag was kept", () => {
+  it("counts a kept flag as one to explain", () => {
     expect(
       explainPickerLabel(sessionExplainSummary([flag("offsite_time_in")], [req({ status: "approved" })]))
-    ).toBe("reviewed")
+    ).toBe("1 flag to explain")
   })
 
   it("is empty with no active flags", () => {
@@ -245,7 +261,7 @@ describe("explainLinkTarget", () => {
 
   it("opens the waiting request when the linked flag was already sent", () => {
     const s = sessionExplainSummary(flags, [req({ appeal_id: "p", flag_codes: ["device_changed"] })])
-    expect(explainLinkTarget(s, "device_changed")).toEqual({ kind: "request", appealId: "p", why: "pending" })
+    expect(explainLinkTarget(s, "device_changed")).toEqual({ kind: "request", appealId: "p" })
   })
 
   it("opens the form on what's left when an unlinked session is partly sent", () => {
@@ -259,16 +275,14 @@ describe("explainLinkTarget", () => {
     expect(explainLinkTarget(sessionExplainSummary(flags, [older, newer]), null)).toEqual({
       kind: "request",
       appealId: "new",
-      why: "pending",
     })
   })
 
-  it("opens the reviewed request when every flag was kept", () => {
+  it("opens the form on flags kept after review", () => {
     const kept = req({ appeal_id: "k", status: "approved" })
-    expect(explainLinkTarget(sessionExplainSummary(flags, [kept]), null)).toEqual({
-      kind: "request",
-      appealId: "k",
-      why: "reviewed",
+    expect(explainLinkTarget(sessionExplainSummary(flags, [kept]), "device_changed")).toEqual({
+      kind: "form",
+      codes: ["device_changed"],
     })
   })
 
@@ -301,9 +315,26 @@ describe("explainOutcomes", () => {
     ])
   })
 
-  it("shows still flagged after a decline or a withdrawal", () => {
-    expect(explainOutcomes(["device_changed"], "rejected", active)?.[0].outcome).toBe("still_flagged")
+  it("shows declined after a decline, and still flagged after a withdrawal", () => {
+    expect(explainOutcomes(["device_changed"], "rejected", active)?.[0].outcome).toBe("declined")
     expect(explainOutcomes(["device_changed"], "canceled", active)?.[0].outcome).toBe("still_flagged")
+  })
+
+  it("gives every outcome a label and a status color", () => {
+    expect(EXPLAIN_OUTCOME_LABELS).toEqual({
+      waiting: "Waiting for review",
+      declined: "Declined",
+      still_flagged: "Still flagged",
+      kept: "Kept on record",
+      cleared: "Cleared",
+    })
+    expect(EXPLAIN_OUTCOME_TONES).toEqual({
+      waiting: "pending",
+      declined: "declined",
+      still_flagged: "flagged",
+      kept: "kept",
+      cleared: "cleared",
+    })
   })
 
   it("shows cleared when a waiting flag was cleared directly", () => {
@@ -455,5 +486,123 @@ describe("links", () => {
 
   it("encodes ids", () => {
     expect(explainHref("a b")).toBe("/student/request?scenario=flag&session=a%20b")
+  })
+})
+
+describe("flagStatusTag", () => {
+  const flags = [flag("offsite_time_in")]
+  const entryFor = (r: ExplainRequest | null) =>
+    sessionExplainSummary(flags, r ? [r] : []).flags[0]
+
+  it("has no tag while nothing was sent", () => {
+    expect(flagStatusTag(entryFor(null), "student")).toBeNull()
+    expect(flagStatusTag(entryFor(null), "staff")).toBeNull()
+  })
+
+  it("tags a waiting explanation blue", () => {
+    expect(flagStatusTag(entryFor(req()), "student")).toEqual({ tone: "pending", label: "Pending review" })
+    expect(flagStatusTag(entryFor(req({ status: "under_review" })), "student")).toEqual({
+      tone: "pending",
+      label: "Under review",
+    })
+    expect(flagStatusTag(entryFor(req()), "staff")).toEqual({ tone: "pending", label: "Explanation pending" })
+  })
+
+  it("tags a declined explanation red", () => {
+    const r = req({ status: "rejected" })
+    expect(flagStatusTag(entryFor(r), "student")).toEqual({ tone: "declined", label: "Declined" })
+    expect(flagStatusTag(entryFor(r), "staff")).toEqual({ tone: "declined", label: "Explanation declined" })
+  })
+
+  it("tags a flag kept after review purple", () => {
+    const r = req({ status: "approved" })
+    expect(flagStatusTag(entryFor(r), "student")).toEqual({ tone: "kept", label: "Kept on record" })
+    expect(flagStatusTag(entryFor(r), "staff")).toEqual({ tone: "kept", label: "Kept after review" })
+  })
+})
+
+describe("statusTone", () => {
+  it("colors each status", () => {
+    expect(statusTone("explain")).toBe("flagged")
+    expect(statusTone("pending")).toBe("pending")
+    expect(statusTone("declined")).toBe("declined")
+    expect(statusTone("approved_kept")).toBe("kept")
+  })
+})
+
+describe("flagToneCounts", () => {
+  const off = flag("offsite_time_in")
+  const dev = flag("device_changed")
+  const scan = flag("scan_distance")
+  const shared = flag("shared_device")
+
+  it("is empty with no active flags", () => {
+    expect(flagToneCounts([], [req()])).toEqual([])
+  })
+
+  it("is one part when every flag has the same status", () => {
+    expect(flagToneCounts([off, dev], [])).toEqual([{ tone: "flagged", count: 2 }])
+    expect(flagToneCounts([off], [req()])).toEqual([{ tone: "pending", count: 1 }])
+  })
+
+  it("splits by status: to explain, declined, kept, then pending", () => {
+    const requests = [
+      req({ appeal_id: "p", flag_codes: ["device_changed"] }),
+      req({ appeal_id: "d", status: "rejected", flag_codes: ["scan_distance"] }),
+      req({ appeal_id: "k", status: "approved", flag_codes: ["shared_device"] }),
+    ]
+    expect(flagToneCounts([dev, scan, off, shared], requests)).toEqual([
+      { tone: "flagged", count: 1 },
+      { tone: "declined", count: 1 },
+      { tone: "kept", count: 1 },
+      { tone: "pending", count: 1 },
+    ])
+  })
+
+  it("counts every given flag, so a code raised twice counts twice", () => {
+    const twice = [flag("shared_device", "2026-12-10T03:00:00Z"), flag("shared_device", "2026-12-10T04:00:00Z")]
+    expect(flagToneCounts(twice, [])).toEqual([{ tone: "flagged", count: 2 }])
+  })
+
+  it("can count fewer flags than it reads statuses from", () => {
+    const all = [flag("shared_device", "2026-12-10T03:00:00Z"), flag("shared_device", "2026-12-10T04:00:00Z")]
+    expect(flagToneCounts(all, [], [all[0]])).toEqual([{ tone: "flagged", count: 1 }])
+  })
+})
+
+describe("flagMarkerLabel", () => {
+  it("names each part for the student", () => {
+    expect(
+      flagMarkerLabel(
+        [
+          { tone: "flagged", count: 2 },
+          { tone: "declined", count: 1 },
+          { tone: "kept", count: 1 },
+          { tone: "pending", count: 1 },
+        ],
+        "student"
+      )
+    ).toBe("2 flags to explain, 1 flag declined, 1 flag kept on record, 1 flag pending review")
+  })
+
+  it("names each part for staff", () => {
+    expect(
+      flagMarkerLabel(
+        [
+          { tone: "flagged", count: 1 },
+          { tone: "declined", count: 2 },
+          { tone: "kept", count: 1 },
+          { tone: "pending", count: 1 },
+        ],
+        "staff"
+      )
+    ).toBe(
+      "1 flag not explained yet, 2 flags with a declined explanation, 1 flag kept after review, 1 flag with an explanation pending"
+    )
+  })
+
+  it("says the flags were cleared when none are left", () => {
+    expect(flagMarkerLabel([], "student", true)).toBe("Flags cleared")
+    expect(flagMarkerLabel([], "staff")).toBe("")
   })
 })

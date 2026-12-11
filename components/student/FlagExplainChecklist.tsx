@@ -2,21 +2,30 @@
 
 // "Which flags are you explaining?" on the Send Request form (Concern 1, Step 11b).
 // One row per flag code on the picked session:
-// - still to explain (nothing sent, withdrawn, or declined): a tick box; a ticked
-//   flag shows the question to answer in Details
-// - already sent and waiting for review, or reviewed and kept: locked, with a
-//   link to that request, so the student can't send the same flag twice
+// - can be explained (nothing sent, withdrawn, declined, or kept on record after
+//   review): a tick box; a ticked flag shows the question to answer in Details
+// - already sent and waiting for review: locked, with a link to that request,
+//   so the student can't send the same flag twice
+// Declined / kept / waiting flags carry a colored status tag (flag-tones.ts).
 // Student wording only (the session's flags went through toStudentFlag).
 
-import { IconCheck, IconFlag, IconInfoCircle, IconLock } from "@tabler/icons-react"
+import { IconInfoCircle, IconLock } from "@tabler/icons-react"
 import type { RequestSessionOption } from "@/lib/student/attendance-history-actions"
 import { studentFlagFootnote } from "@/lib/attendance/flag-reasons"
-import { flagQuestion, sessionExplainSummary, type FlagExplainEntry } from "@/lib/student/flag-explain"
-import { FLAG_AMBER, uniqueFlags } from "@/components/shared/attendance/SessionFlags"
+import {
+  flagQuestion,
+  flagStatusTag,
+  sessionExplainSummary,
+  statusTone,
+  type FlagExplainEntry,
+} from "@/lib/student/flag-explain"
+import { FlagStatusTag, ToneFlag } from "@/components/shared/attendance/FlagStatusTag"
+import { uniqueFlags } from "@/components/shared/attendance/SessionFlags"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 
 const MAROON = "#7B1D1D"
 const GREEN = "#1A3C2D"
-const INK = "#5C3D0E"
+const INK = FLAG_TONES.flagged.dark
 const BODY = "#5C4A2A"
 const MUTED = "#6B7280"
 
@@ -60,28 +69,28 @@ function ViewRequest({ entry, onOpenRequest }: { entry: FlagExplainEntry; onOpen
   )
 }
 
-/** The line under a flag saying where it stands; null when it's simply still to explain. */
+/** The line under a flag saying where it stands; null when nothing was sent about it. */
 function StatusLine({ entry, onOpenRequest }: { entry: FlagExplainEntry; onOpenRequest?: (id: string) => void }) {
   const r = entry.request
-  if (entry.status === "explain" || !r) return null
+  const tag = flagStatusTag(entry, "student")
+  if (!r || !tag) return null
 
+  const decidedOn = shortManilaDay(r.resolved_at ?? r.created_at)
   const text =
     entry.status === "pending"
-      ? `Already sent · ${r.status === "under_review" ? "Under review" : "Pending review"}`
+      ? `Already sent ${shortManilaDay(r.created_at)}`
       : entry.status === "approved_kept"
-      ? "Reviewed · kept by your facilitator"
-      : `Your explanation was declined on ${shortManilaDay(r.resolved_at ?? r.created_at)}. You can explain it again.`
+      ? `Reviewed ${decidedOn} and kept on record. You can explain it again.`
+      : `Declined ${decidedOn}. You can explain it again.`
 
   return (
-    <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.5, color: entry.status === "declined" ? BODY : MUTED }}>
-      <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 10px" }}>
-        <span style={{ fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 4 }}>
-          {entry.status === "pending" && <IconCheck size={13} stroke={2.4} color={GREEN} aria-hidden="true" />}
-          {text}
-        </span>
+    <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.5, color: entry.status === "pending" ? MUTED : BODY }}>
+      <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: "4px 8px" }}>
+        <FlagStatusTag tone={tag.tone}>{tag.label}</FlagStatusTag>
+        <span style={{ fontWeight: 600 }}>{text}</span>
         <ViewRequest entry={entry} onOpenRequest={onOpenRequest} />
       </span>
-      {entry.status === "declined" && r.resolution_note && (
+      {entry.status !== "pending" && r.resolution_note && (
         <div style={{ marginTop: 2, wordBreak: "break-word" }}>
           <span style={{ fontWeight: 700 }}>Facilitator&apos;s note:</span> {r.resolution_note}
         </div>
@@ -158,13 +167,13 @@ export default function FlagExplainChecklist({
       <div
         style={{
           borderRadius: 8,
-          background: FLAG_AMBER.bg,
-          border: `1px solid ${FLAG_AMBER.border}`,
+          background: FLAG_TONES.flagged.bg,
+          border: `1px solid ${FLAG_TONES.flagged.border}`,
           overflow: "hidden",
         }}
       >
         {summary.flags.map((entry, i) => {
-          const locked = entry.status === "pending" || entry.status === "approved_kept"
+          const locked = entry.status === "pending"
           const isTicked = !locked && tickedSet.has(entry.code)
           const inputId = `explain-flag-${session.sessionId}-${entry.code}`
           return (
@@ -175,7 +184,7 @@ export default function FlagExplainChecklist({
                 alignItems: "flex-start",
                 gap: 10,
                 padding: "10px 12px",
-                borderTop: i === 0 ? "none" : `1px dashed ${FLAG_AMBER.border}`,
+                borderTop: i === 0 ? "none" : `1px dashed ${FLAG_TONES.flagged.border}`,
                 background: locked ? "rgba(255,255,255,0.45)" : "transparent",
               }}
             >
@@ -185,7 +194,7 @@ export default function FlagExplainChecklist({
                   stroke={2}
                   color={MUTED}
                   style={{ flexShrink: 0, marginTop: 1 }}
-                  aria-label="Already sent"
+                  aria-label="Already sent, waiting for review"
                 />
               ) : (
                 <input
@@ -211,7 +220,7 @@ export default function FlagExplainChecklist({
                       color: locked ? MUTED : INK,
                     }}
                   >
-                    {!locked && <IconFlag size={13} stroke={2.2} color={FLAG_AMBER.icon} aria-hidden="true" />}
+                    {!locked && <ToneFlag tone={statusTone(entry.status)} />}
                     {entry.label}
                   </span>
                   {messages(entry.code).map((m, j) => (
@@ -256,7 +265,7 @@ export default function FlagExplainChecklist({
         })}
       </div>
 
-      <div style={{ fontSize: 11.5, color: FLAG_AMBER.text, marginTop: 8, lineHeight: 1.5 }}>
+      <div style={{ fontSize: 11.5, color: FLAG_TONES.flagged.text, marginTop: 8, lineHeight: 1.5 }}>
         {studentFlagFootnote(session.statusCode)}
       </div>
     </fieldset>

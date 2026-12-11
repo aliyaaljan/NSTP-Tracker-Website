@@ -5,8 +5,10 @@
 //   • clicking anywhere on the row opens Session details, which also holds
 //     "Edit session" (so the row has no action buttons). The date is a real
 //     button so the row can be opened from the keyboard too;
-//   • a flagged row shows an amber ⚑ count after its status, and hovering it
-//     shows the full flag messages in a tooltip.
+//   • a flagged row shows one colored ⚑ + count per flag status after its
+//     status (amber not explained yet, red declined, purple kept, blue
+//     explanation pending), and hovering the row shows the full flag messages
+//     with each flag's status in a tooltip.
 // The page's ms-session-* styles apply (this always renders inside the page).
 
 import { useRef, useState } from "react"
@@ -15,6 +17,9 @@ import { flagLabel } from "@/lib/attendance/flag-reasons"
 import { statusInfo } from "@/lib/attendance/session-format"
 import type { StaffSession } from "@/lib/attendance/staff-session"
 import { FlagCount } from "@/components/shared/attendance/SessionFlags"
+import { FlagStatusTag } from "@/components/shared/attendance/FlagStatusTag"
+import { flagMarkerLabel, flagStatusTag, sessionExplainSummary } from "@/lib/student/flag-explain"
+import { staffMarkerParts } from "@/lib/attendance/dtr-layout"
 
 const TOOLTIP_WIDTH = 475
 
@@ -30,6 +35,13 @@ export default function SessionRow({
   const status = statusInfo(session.status, "staff")
   const flags = session.flagReasons ?? []
   const flagged = session.isFlagged && flags.length > 0
+  const requests = session.requests ?? []
+  // Same parts the pop-up sizes itself by (dtr-layout.ts).
+  const parts = staffMarkerParts(session)
+  // Each flag code's status tag for the tooltip (shown on its first flag).
+  const tags = flagged
+    ? new Map(sessionExplainSummary(flags, requests).flags.map((e) => [e.code, flagStatusTag(e, "staff")]))
+    : new Map()
 
   return (
     <tr
@@ -62,11 +74,11 @@ export default function SessionRow({
       <td>{session.timeOut}</td>
       <td>{session.hours}</td>
       <td>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 6px" }}>
           <span className="ms-session-status-badge" style={{ background: status.bg, color: status.color }}>
             {status.label}
           </span>
-          {flagged && <FlagCount count={flags.length} />}
+          {flagged && <FlagCount parts={parts} label={flagMarkerLabel(parts, "staff")} />}
         </div>
       </td>
 
@@ -95,11 +107,20 @@ export default function SessionRow({
               maxWidth: TOOLTIP_WIDTH,
             }}
           >
-            {flags.map((r, i) => (
-              <span key={i} style={{ display: "block" }}>
-                <strong>{flagLabel(r.code)}</strong>: {r.message}
-              </span>
-            ))}
+            {flags.map((r, i) => {
+              const tag = flags.findIndex((f) => f.code === r.code) === i ? tags.get(r.code) : null
+              return (
+                <span key={i} style={{ display: "block" }}>
+                  <strong>{flagLabel(r.code)}</strong>: {r.message}
+                  {tag && (
+                    <>
+                      {" "}
+                      <FlagStatusTag tone={tag.tone}>{tag.label}</FlagStatusTag>
+                    </>
+                  )}
+                </span>
+              )
+            })}
           </span>,
           document.body
         )}

@@ -29,8 +29,15 @@ import {
   timeOutFallback,
 } from "@/lib/attendance/session-format"
 import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
-import { FlagCount, FLAG_AMBER, uniqueFlags } from "@/components/shared/attendance/SessionFlags"
-import { explainButtonLabel, explainHref, sessionExplainSummary } from "@/lib/student/flag-explain"
+import { FlagCount, uniqueFlags } from "@/components/shared/attendance/SessionFlags"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
+import {
+  explainButtonLabel,
+  explainHref,
+  flagMarkerLabel,
+  flagToneCounts,
+  sessionExplainSummary,
+} from "@/lib/student/flag-explain"
 
 // ?date= highlight (calendar "View sessions for this day" link)
 const HL_BG = "#FFF4D6"
@@ -40,15 +47,14 @@ function isFlagged(row: AttendanceHistoryRow): boolean {
   return row.flag_reasons.length > 0
 }
 
-/** The ⚑ count counts distinct flags, like the flag panel in Details. */
+/**
+ * One colored ⚑ + count per flag status, so the student sees at a glance what
+ * each flag waits on. Counts distinct flags, like the flag panel in Details.
+ */
 function FlagMarker({ row, small = false }: { row: AttendanceHistoryRow; small?: boolean }) {
-  return (
-    <FlagCount
-      count={uniqueFlags(row.flag_reasons).length}
-      cleared={(row.flag_history ?? []).length > 0}
-      small={small}
-    />
-  )
+  const parts = flagToneCounts(row.flag_reasons, row.requests ?? [], uniqueFlags(row.flag_reasons))
+  const cleared = (row.flag_history ?? []).length > 0
+  return <FlagCount parts={parts} cleared={cleared} label={flagMarkerLabel(parts, "student", cleared)} small={small} />
 }
 
 /**
@@ -470,9 +476,9 @@ export default function AttendanceHistoryCard({
               gap: 5,
               padding: isSmallMobile ? "5px 10px" : "6px 12px",
               borderRadius: 999,
-              border: `1.5px solid ${flaggedOnly ? FLAG_AMBER.border : "#E5E7EB"}`,
-              background: flaggedOnly ? FLAG_AMBER.bg : "#FFFFFF",
-              color: flaggedOnly ? FLAG_AMBER.text : "#374151",
+              border: `1.5px solid ${flaggedOnly ? FLAG_TONES.flagged.border : "#E5E7EB"}`,
+              background: flaggedOnly ? FLAG_TONES.flagged.bg : "#FFFFFF",
+              color: flaggedOnly ? FLAG_TONES.flagged.text : "#374151",
               fontSize: isSmallMobile ? "11.5px" : "12.5px",
               fontWeight: 700,
               fontFamily: FONT,
@@ -551,7 +557,7 @@ export default function AttendanceHistoryCard({
                     marginBottom: "6px",
                     border: `1px solid ${isHighlighted(row) ? HL_BORDER : C.border}`,
                     // amber left edge on flagged sessions
-                    boxShadow: flagged ? `inset 3px 0 0 ${FLAG_AMBER.border}` : undefined,
+                    boxShadow: flagged ? `inset 3px 0 0 ${FLAG_TONES.flagged.border}` : undefined,
                     fontFamily: FONT,
                   }}
                 >
@@ -639,9 +645,9 @@ export default function AttendanceHistoryCard({
                           gap: 5,
                           padding: isSmallMobile ? "7px" : "8px",
                           borderRadius: 8,
-                          border: `1px solid ${FLAG_AMBER.border}`,
-                          background: FLAG_AMBER.bg,
-                          color: FLAG_AMBER.text,
+                          border: `1px solid ${FLAG_TONES.flagged.border}`,
+                          background: FLAG_TONES.flagged.bg,
+                          color: FLAG_TONES.flagged.text,
                           fontSize: isSmallMobile ? "11.5px" : "12px",
                           fontWeight: 700,
                           fontFamily: FONT,
@@ -818,7 +824,7 @@ export default function AttendanceHistoryCard({
                             display: "block",
                             marginTop: 6,
                             whiteSpace: "nowrap",
-                            color: FLAG_AMBER.text,
+                            color: FLAG_TONES.flagged.text,
                             fontSize: "12.5px",
                             fontWeight: 700,
                             fontFamily: FONT,

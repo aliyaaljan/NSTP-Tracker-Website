@@ -40,7 +40,7 @@ import {
 } from "@/lib/attendance/session-format"
 import { scannerLine, sessionMarkers, type StaffSession } from "@/lib/attendance/staff-session"
 import { manilaClock } from "@/lib/student/leader/scan-history"
-import { FLAG_AMBER } from "@/components/shared/attendance/SessionFlags"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import { StaffFlagSummary, flagWord } from "@/components/shared/attendance/StaffFlagSummary"
 import {
   EventCard,
@@ -261,8 +261,8 @@ function StaffFlags({
   return (
     <div
       style={{
-        background: isActive ? FLAG_AMBER.bg : "#F9FAFB",
-        border: `1px solid ${isActive ? FLAG_AMBER.border : "#E5E7EB"}`,
+        background: isActive ? FLAG_TONES.flagged.bg : FLAG_TONES.cleared.bg,
+        border: `1px solid ${isActive ? FLAG_TONES.flagged.border : FLAG_TONES.cleared.border}`,
         borderRadius: 12,
         padding: "12px 14px",
         fontFamily: FONT,
@@ -278,9 +278,9 @@ function StaffFlags({
               style={{
                 padding: "4px 11px",
                 borderRadius: 999,
-                border: `1px solid ${FLAG_AMBER.border}`,
+                border: `1px solid ${FLAG_TONES.flagged.border}`,
                 background: "#fff",
-                color: FLAG_AMBER.text,
+                color: FLAG_TONES.flagged.text,
                 fontSize: 12,
                 fontWeight: 700,
                 fontFamily: "inherit",
@@ -302,13 +302,13 @@ function StaffFlags({
             <div
               role="note"
               style={{
-                background: "#fff",
-                border: "1px solid #E5E7EB",
+                background: FLAG_TONES.pending.bg,
+                border: `1px solid ${FLAG_TONES.pending.border}`,
                 borderRadius: 8,
                 padding: "8px 10px",
                 fontSize: 12,
                 lineHeight: 1.45,
-                color: "#374151",
+                color: FLAG_TONES.pending.dark,
               }}
             >
               <strong>{studentName || "This student"}</strong> has a pending request about these
@@ -397,7 +397,7 @@ function StaffFlags({
           <StaffFlagSummary activeFlags={active} clearances={history} hideActive />
         </div>
       ) : (
-        <StaffFlagSummary activeFlags={active} clearances={history} />
+        <StaffFlagSummary activeFlags={active} clearances={history} requests={requests} />
       )}
     </div>
   )
@@ -430,10 +430,10 @@ function FlagHeading({
           gap: 6,
           fontSize: 13,
           fontWeight: 700,
-          color: active ? FLAG_AMBER.text : "#374151",
+          color: active ? FLAG_TONES.flagged.text : FLAG_TONES.cleared.dark,
         }}
       >
-        <Icon size={15} stroke={2.2} color={active ? FLAG_AMBER.icon : "#6B7280"} aria-hidden="true" />
+        <Icon size={15} stroke={2.2} color={active ? FLAG_TONES.flagged.icon : FLAG_TONES.cleared.icon} aria-hidden="true" />
         {children}
       </div>
       {action}

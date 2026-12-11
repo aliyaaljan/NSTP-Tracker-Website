@@ -37,6 +37,33 @@ export function explainedCodes(flagCodes: string[] | null | undefined, activeCod
   return activeCodes.filter((c) => explained.has(c))
 }
 
+/**
+ * The flags a request explains that approving it would leave on the session
+ * (not ticked to clear), in the session's order. Keeping one needs a note
+ * telling the student why (Charles 2026-12-11).
+ */
+export function keptExplainedCodes(
+  flagCodes: string[] | null | undefined,
+  activeCodes: string[],
+  clearCodes: string[]
+): string[] {
+  const cleared = new Set(clearCodes)
+  return explainedCodes(flagCodes, activeCodes).filter((c) => !cleared.has(c))
+}
+
+/** Shown while explained flags are kept: they need a note. null when none are. */
+export function keepNoteHint(keptCodes: string[]): string | null {
+  if (keptCodes.length === 0) return null
+  return keptCodes.length === 1
+    ? `You're keeping ${flagLabel(keptCodes[0])}, which the student explained. Write a note telling them why.`
+    : `You're keeping ${keptCodes.length} flags the student explained. Write a note telling them why.`
+}
+
+/** The approve check (UI and server): explained flags kept with no note. */
+export function keepNoteError(keptCodes: string[], note: string | null | undefined): string | null {
+  return (note ?? "").trim() ? null : keepNoteHint(keptCodes)
+}
+
 // Same "still waiting" statuses as the student's explain state (lib/student/flag-explain.ts).
 const OPEN_STATUSES = new Set(["pending", "under_review", "open"])
 

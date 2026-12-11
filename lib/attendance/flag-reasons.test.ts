@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
   STUDENT_FLAG_FOOTNOTE,
-  flagCountLabel,
   studentFlagFootnote,
   toStudentFlag,
   type FlagReason,
@@ -146,22 +145,6 @@ describe("studentFlagFootnote", () => {
     expect(studentFlagFootnote("voided")).toBe(
       "This session is voided, so it doesn't count toward your hours."
     )
-  })
-})
-
-describe("flagCountLabel", () => {
-  it("names the number of active flags", () => {
-    expect(flagCountLabel(1)).toBe("1 flag")
-    expect(flagCountLabel(4)).toBe("4 flags")
-    expect(flagCountLabel(2, true)).toBe("2 flags")
-  })
-
-  it("says flags were cleared when none are left but some were cleared", () => {
-    expect(flagCountLabel(0, true)).toBe("Flags cleared")
-  })
-
-  it("is empty for a session that never had a flag", () => {
-    expect(flagCountLabel(0)).toBe("")
   })
 })
 

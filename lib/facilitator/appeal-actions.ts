@@ -7,7 +7,14 @@ import { lookupId } from "../lookups"
 import { revalidatePath } from "next/cache"
 import { formatClassLabel } from "@/lib/shared/class-label"
 import type { FlagReason } from "@/lib/attendance/flag-reasons"
-import { NO_FLAGS_TICKED, UNREADABLE_FLAGS, parseFlagCodes } from "@/lib/attendance/flag-clear"
+import {
+  NO_FLAGS_TICKED,
+  UNREADABLE_FLAGS,
+  flagGroups,
+  keepNoteError,
+  keptExplainedCodes,
+  parseFlagCodes,
+} from "@/lib/attendance/flag-clear"
 import { fetchFlagClearances } from "@/lib/attendance/session-detail"
 import { notifyStudentOnAppealResolved } from "@/lib/email/notifications"
 import { notifyStudentOnResolutionPush } from "../push/notifications"
@@ -188,6 +195,38 @@ async function assertAdvisesAppeal(
   return { ok: true, userId: user.id, enrollmentId: appeal.enrollment_id }
 }
 
+// Approving a flag explanation while keeping a flag it explains needs a note
+// telling the student why (Charles 2026-12-11). `clearing` is what this
+// approval clears (null = every flag). The error to show, or null.
+async function keptFlagsNoteError(
+  service: ReturnType<typeof createSupabaseServiceClient>,
+  appealId: string,
+  clearing: string[] | null,
+  note: string | null | undefined
+): Promise<string | null> {
+  if ((note ?? "").trim()) return null
+  const { data } = await service
+    .from("appeal")
+    .select(
+      "flag_codes, requested_time_in, requested_time_out, attendance_session:attendance_session_id ( flag_reasons )"
+    )
+    .eq("appeal_id", appealId)
+    .maybeSingle()
+  type Row = {
+    flag_codes: string[] | null
+    requested_time_in: string | null
+    requested_time_out: string | null
+    attendance_session: { flag_reasons: FlagReason[] | null } | { flag_reasons: FlagReason[] | null }[] | null
+  }
+  const a = data as Row | null
+  // Only a flag explanation: a linked session and no requested times.
+  if (!a || a.requested_time_in || a.requested_time_out) return null
+  const session = Array.isArray(a.attendance_session) ? a.attendance_session[0] : a.attendance_session
+  const active = flagGroups(session?.flag_reasons ?? []).map((g) => g.code)
+  if (active.length === 0) return null
+  return keepNoteError(keptExplainedCodes(a.flag_codes, active, clearing ?? active), note)
+}
+
 // resolve a request (approve/reject) WITHOUT applying an attendance correction
 export async function resolveStudentRequest(
   appealId: string,
@@ -217,6 +256,12 @@ export async function resolveStudentRequest(
         error:
           "This request has been withdrawn by the student and can no longer be evaluated.",
       }
+    }
+
+    if (decision === "approved") {
+      // Plain approval clears nothing, so it keeps every flag it explains.
+      const keepError = await keptFlagsNoteError(service, appealId, [], resolutionNote)
+      if (keepError) return { ok: false, error: keepError }
     }
 
     const statusId = await lookupId("appeal_status", decision)
@@ -280,6 +325,20 @@ export async function approveRequestWithCorrection(
           "This request has been withdrawn by the student and can no longer be evaluated.",
       }
     }
+
+    // What this approval clears: the ticked codes, every flag (clear_flag with
+    // no list), or nothing. Keeping an explained flag needs a note.
+    let clearing: string[] | null = []
+    if (correction.action === "clear_flag") {
+      if (correction.flagCodes === undefined) clearing = null
+      else {
+        const parsed = parseFlagCodes(correction.flagCodes)
+        if (!parsed) return { ok: false, error: UNREADABLE_FLAGS }
+        clearing = parsed
+      }
+    }
+    const keepError = await keptFlagsNoteError(service, appealId, clearing, correction.resolutionNote)
+    if (keepError) return { ok: false, error: keepError }
 
     let linkedSessionId: string | null = correction.attendanceSessionId ?? null
 

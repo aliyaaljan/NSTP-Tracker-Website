@@ -112,7 +112,7 @@ describe("sessionsForScenario", () => {
     ).toEqual(["flagged-closed", "flagged-open", "flagged-voided"])
   })
 
-  it("lists flagged sessions with something to explain first", () => {
+  it("lists flagged sessions with something to explain first (kept and declined flags can be explained again)", () => {
     const sent = opt("sent", { isFlagged: true, flags: [OFFSITE], requests: [explanation()] })
     const kept = opt("kept", { isFlagged: true, flags: [OFFSITE], requests: [explanation({ status: "approved" })] })
     const declined = opt("declined", {
@@ -122,9 +122,9 @@ describe("sessionsForScenario", () => {
     })
     expect(ids(sessionsForScenario("flag", [sent, flaggedClosed, kept, declined]))).toEqual([
       "flagged-closed",
+      "kept",
       "declined",
       "sent",
-      "kept",
     ])
   })
 

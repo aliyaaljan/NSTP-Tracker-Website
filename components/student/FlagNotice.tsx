@@ -7,7 +7,7 @@
 import Link from "next/link"
 import { IconFlag } from "@tabler/icons-react"
 import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
-import { FLAG_AMBER } from "@/components/shared/attendance/SessionFlags"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 
 export default function FlagNotice({ count, isMobile }: { count: number; isMobile: boolean }) {
   if (count <= 0) return null
@@ -23,16 +23,16 @@ export default function FlagNotice({ count, isMobile }: { count: number; isMobil
         alignItems: "center",
         flexWrap: "wrap",
         gap: "6px 12px",
-        background: FLAG_AMBER.bg,
-        border: `1px solid ${FLAG_AMBER.border}`,
+        background: FLAG_TONES.flagged.bg,
+        border: `1px solid ${FLAG_TONES.flagged.border}`,
         borderRadius: 15,
         padding: isMobile ? "12px 16px" : "14px 22px",
-        color: FLAG_AMBER.text,
+        color: FLAG_TONES.flagged.text,
         fontFamily: "'Montserrat', sans-serif",
         flexShrink: 0,
       }}
     >
-      <IconFlag size={18} stroke={2.2} color={FLAG_AMBER.icon} style={{ flexShrink: 0 }} aria-hidden="true" />
+      <IconFlag size={18} stroke={2.2} color={FLAG_TONES.flagged.icon} style={{ flexShrink: 0 }} aria-hidden="true" />
       <span style={{ fontSize: isMobile ? 13 : 14, fontWeight: 700, flex: "1 1 200px", minWidth: 0 }}>
         {text}
       </span>

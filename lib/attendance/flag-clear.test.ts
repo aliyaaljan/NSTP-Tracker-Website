@@ -6,6 +6,9 @@ import {
   countFlagsWithCodes,
   explainedCodes,
   flagGroups,
+  keepNoteError,
+  keepNoteHint,
+  keptExplainedCodes,
   openExplanations,
   parseFlagCodes,
   validateClearInput,
@@ -168,5 +171,63 @@ describe("validateClearInput", () => {
       ok: false,
       error: "Write why you're clearing these flags.",
     })
+  })
+})
+
+describe("keptExplainedCodes", () => {
+  const active = ["offsite_time_in", "device_changed", "scan_distance"]
+
+  it("lists the explained flags left unticked, in the session's order", () => {
+    expect(keptExplainedCodes(["scan_distance", "offsite_time_in"], active, ["offsite_time_in"])).toEqual([
+      "scan_distance",
+    ])
+  })
+
+  it("is empty when every explained flag is cleared", () => {
+    expect(keptExplainedCodes(["device_changed"], active, ["device_changed", "scan_distance"])).toEqual([])
+  })
+
+  it("ignores flags the request didn't explain", () => {
+    expect(keptExplainedCodes(["device_changed"], active, ["device_changed"])).toEqual([])
+  })
+
+  it("treats a request with no flag list as explaining every flag", () => {
+    expect(keptExplainedCodes(null, active, ["device_changed"])).toEqual(["offsite_time_in", "scan_distance"])
+  })
+
+  it("ignores explained flags no longer on the session", () => {
+    expect(keptExplainedCodes(["shared_device"], active, [])).toEqual([])
+  })
+})
+
+describe("keepNoteError", () => {
+  it("is null when nothing explained is kept", () => {
+    expect(keepNoteError([], "")).toBeNull()
+  })
+
+  it("is null when a note is written", () => {
+    expect(keepNoteError(["device_changed"], "  Still checking with the site.  ")).toBeNull()
+  })
+
+  it("asks for a note naming the kept flag", () => {
+    expect(keepNoteError(["device_changed"], "  ")).toBe(
+      "You're keeping New device, which the student explained. Write a note telling them why."
+    )
+    expect(keepNoteError(["device_changed"], null)).not.toBeNull()
+  })
+
+  it("counts several kept flags", () => {
+    expect(keepNoteError(["device_changed", "scan_distance"], "")).toBe(
+      "You're keeping 2 flags the student explained. Write a note telling them why."
+    )
+  })
+})
+
+describe("keepNoteHint", () => {
+  it("is the same sentence, shown while explained flags are kept", () => {
+    expect(keepNoteHint(["device_changed"])).toBe(
+      "You're keeping New device, which the student explained. Write a note telling them why."
+    )
+    expect(keepNoteHint([])).toBeNull()
   })
 })

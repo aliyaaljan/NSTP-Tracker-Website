@@ -37,15 +37,6 @@ export function flagLabel(code: string): string {
   return FLAG_CODE_LABELS[code as FlagReasonCode] ?? code
 }
 
-/**
- * Accessible name of the ⚑ count in session lists: "1 flag" / "4 flags", or
- * "Flags cleared" when none are left but some were cleared; "" otherwise.
- */
-export function flagCountLabel(count: number, cleared = false): string {
-  if (count > 0) return `${count} ${count === 1 ? "flag" : "flags"}`
-  return cleared ? "Flags cleared" : ""
-}
-
 // ── Student view ──────────────────────────────────────────────────────
 
 // Shown under the flags of a counted session (flags are advisory: Business Rule #2).

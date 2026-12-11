@@ -15,7 +15,11 @@ import {
   countFlagsWithCodes,
   explainedCodes,
   flagGroups,
+  keepNoteError,
+  keepNoteHint,
+  keptExplainedCodes,
 } from "@/lib/attendance/flag-clear"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import type { AdminCurrentUser } from "@/lib/admin/settings"
 import { PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
@@ -280,6 +284,11 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
   const flagCodesToClear = isFlagCase ? clearCodes.filter((c) => activeFlagCodes.includes(c)) : []
   const flagsToClearCount = countFlagsWithCodes(r.activeFlags, flagCodesToClear)
   const choosingFlags = r.canDecide && isFlagCase && activeFlagCount > 0
+  // Keeping a flag this request explains needs a note telling the student why
+  // (Charles 2026-12-11); the server checks it again.
+  const keptCodes = isFlagCase ? keptExplainedCodes(r.flagCodes, activeFlagCodes, flagCodesToClear) : []
+  const keepHint = keepNoteHint(keptCodes)
+  const keepError = keepNoteError(keptCodes, note)
   const [decideError, setDecideError] = useState<string | null>(null)
   const [pendingDecision, setPendingDecision] = useState<"approved" | "rejected" | null>(null)
   const [isPending, startTransition] = useTransition()
@@ -415,6 +424,22 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                     <div style={{ fontSize: 12, color: "#6B7280" }}>
                       Cleared flags stay in the session&apos;s flag history. Unticked flags stay on the session.
                     </div>
+                    {keepHint && (
+                      <div
+                        role="note"
+                        style={{
+                          background: FLAG_TONES.kept.bg,
+                          border: `1px solid ${FLAG_TONES.kept.border}`,
+                          borderRadius: 8,
+                          padding: "8px 12px",
+                          fontSize: 13,
+                          lineHeight: 1.45,
+                          color: FLAG_TONES.kept.dark,
+                        }}
+                      >
+                        {keepHint}
+                      </div>
+                    )}
                     <StaffFlagSummary
                       activeFlags={r.activeFlags}
                       clearances={r.flagClearances}
@@ -467,8 +492,9 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
               onChange={(e) => setNote(e.target.value)}
               maxLength={1000}
               rows={2}
-              placeholder="Note to the student (optional)"
+              placeholder={keepHint ? "Note to the student (required)" : "Note to the student (optional)"}
               aria-label="Note to the student"
+              aria-required={keepHint ? true : undefined}
               disabled={isPending}
               style={{ ...fieldStyle, width: "100%", resize: "vertical" }}
             />
@@ -499,7 +525,8 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
               <button
                 type="button"
                 onClick={() => decide("approved")}
-                disabled={isPending}
+                disabled={isPending || !!keepError}
+                title={keepError ?? undefined}
                 style={{
                   flex: 1,
                   fontSize: 14,
@@ -510,8 +537,8 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                   border: "1.5px solid #14492E",
                   borderRadius: 999,
                   padding: "10px 18px",
-                  cursor: isPending ? "not-allowed" : "pointer",
-                  opacity: isPending ? 0.6 : 1,
+                  cursor: isPending || keepError ? "not-allowed" : "pointer",
+                  opacity: isPending || keepError ? 0.6 : 1,
                 }}
               >
                 {pendingDecision === "approved"

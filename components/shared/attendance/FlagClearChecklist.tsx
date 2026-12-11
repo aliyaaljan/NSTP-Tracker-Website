@@ -4,11 +4,14 @@
 // choosing which flags to clear (Concern 1, Step 11a). Used by Session details
 // → "Clear flags", and when approving a flag explanation (the facilitator's
 // request review and the admin's Student Requests). Staff wording: the stored
-// flag messages. Inline styles only, so it also works outside NstpModal.
+// flag messages. Inline styles only, so it also works outside NstpModal. Tags
+// ("explained in this request", "in a pending request") are about a request
+// waiting for review, so they use the pending color (flag-tones.ts).
 
 import { flagGroups } from "@/lib/attendance/flag-clear"
 import type { FlagReason } from "@/lib/attendance/flag-reasons"
-import { FLAG_AMBER } from "@/components/shared/attendance/SessionFlags"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
+import { FlagStatusTag } from "@/components/shared/attendance/FlagStatusTag"
 
 const GREEN = "var(--green, #14532D)"
 
@@ -56,7 +59,7 @@ export default function FlagClearChecklist({
                 gap: 9,
                 padding: "8px 10px",
                 background: "#fff",
-                border: `1px solid ${on ? FLAG_AMBER.border : "#E5E7EB"}`,
+                border: `1px solid ${on ? FLAG_TONES.flagged.border : "#E5E7EB"}`,
                 borderRadius: 8,
                 cursor: disabled ? "default" : "pointer",
                 opacity: disabled ? 0.7 : 1,
@@ -70,23 +73,8 @@ export default function FlagClearChecklist({
               />
               <span style={{ flex: 1, minWidth: 0 }}>
                 <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                  <strong style={{ fontSize: 12.5, color: "#92400E" }}>{g.label}</strong>
-                  {tag && (
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        fontWeight: 600,
-                        color: FLAG_AMBER.text,
-                        background: FLAG_AMBER.bg,
-                        border: `1px solid ${FLAG_AMBER.border}`,
-                        borderRadius: 999,
-                        padding: "1px 7px",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {tag}
-                    </span>
-                  )}
+                  <strong style={{ fontSize: 12.5, color: FLAG_TONES.flagged.text }}>{g.label}</strong>
+                  {tag && <FlagStatusTag tone="pending">{tag}</FlagStatusTag>}
                 </span>
                 {g.messages.map((m, i) => (
                   <span

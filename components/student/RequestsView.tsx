@@ -23,8 +23,10 @@ import {
 } from "@/lib/student/attendance-history-actions"
 import TimeCorrectionFields from "@/components/student/TimeCorrectionFields"
 import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
+import { FlagStatusTag } from "@/components/shared/attendance/FlagStatusTag"
 import {
   EXPLAIN_OUTCOME_LABELS,
+  EXPLAIN_OUTCOME_TONES,
   explainLinkTarget,
   explainOutcomes,
   explainPrompt,
@@ -245,13 +247,6 @@ function StatusBadge({ status }: { status: RequestItem["status"] }) {
   )
 }
 
-const OUTCOME_COLORS = {
-  waiting: "#8B5E1A",
-  still_flagged: "#7B1113",
-  kept: "#6B7280",
-  cleared: "#2D5C3A",
-} as const
-
 /**
  * "Explains:" on a flag explanation that can no longer be edited (Step 11b):
  * each flag it explained and what became of it. Older requests, sent before
@@ -272,12 +267,14 @@ function ExplainsList({ request, session }: { request: RequestItem; session: Req
       ) : (
         <ul style={{ listStyle: "none", margin: "4px 0 0", padding: 0, display: "flex", flexDirection: "column", gap: 3 }}>
           {outcomes.map((o) => (
-            <li key={o.code} style={{ wordBreak: "break-word" }}>
+            <li
+              key={o.code}
+              style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2px 8px", wordBreak: "break-word" }}
+            >
               <span style={{ fontWeight: 600 }}>{o.label}</span>
-              {" · "}
-              <span style={{ fontWeight: 700, color: OUTCOME_COLORS[o.outcome] }}>
+              <FlagStatusTag tone={EXPLAIN_OUTCOME_TONES[o.outcome]}>
                 {EXPLAIN_OUTCOME_LABELS[o.outcome]}
-              </span>
+              </FlagStatusTag>
             </li>
           ))}
         </ul>
@@ -1160,8 +1157,8 @@ function RequestsViewContent() {
       }
 
       // Where the link lands (Step 11b): the form ticking the linked flag (&flag=)
-      // or every flag still to explain; the waiting request when that flag (or
-      // every flag) was already sent; the reviewed request when all were kept.
+      // or every flag the student can explain; the waiting request when that flag
+      // (or every flag) was already sent.
       const flagged = options.find((s) => s.sessionId === sessionParam && s.isFlagged)
       const target = flagged
         ? explainLinkTarget(
@@ -1175,12 +1172,7 @@ function RequestsViewContent() {
         if (r) {
           setShowModal(false)
           openRequest(r)
-          addToast(
-            target.why === "pending"
-              ? "You already sent this explanation. It's waiting for review."
-              : "Your facilitator already reviewed this explanation.",
-            "success"
-          )
+          addToast("You already sent this explanation. It's waiting for review.", "success")
           clearUrl()
           return
         }

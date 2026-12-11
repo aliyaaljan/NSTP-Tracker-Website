@@ -1,17 +1,20 @@
 // Client-safe helpers for a student explaining a flagged session (Concern 1,
 // Steps 8b and 11b): where each flag stands (explain / pending / declined /
-// approved but kept), which flags to tick by default, where a link should land,
-// the outcome of each flag a request explained, the duplicate check the server
-// runs again, the pre-filled title + Details prompt, and the links into the
-// request page.
+// approved but kept), its status tag, which flags to tick by default, where a
+// link should land, the outcome of each flag a request explained, the duplicate
+// check the server runs again, the pre-filled title + Details prompt, and the
+// links into the request page.
 //
 // A flag is picked by its code. A request explains the codes in its flag_codes;
 // null (sent before students could pick flags) means every flag on the session.
+// A declined or kept flag can be explained again (Charles 2026-12-11); only a
+// flag with an explanation waiting for review is locked.
 //
 // Type-only import: session-detail.ts is server-only, but `import type` is erased.
 import type { SessionRequest } from "@/lib/attendance/session-detail"
 import { flagLabel } from "@/lib/attendance/flag-reasons"
 import { UNREADABLE_FLAGS, parseFlagCodes } from "@/lib/attendance/flag-clear"
+import type { FlagTone } from "@/lib/attendance/flag-tones"
 
 export type FlagStatus = "explain" | "pending" | "declined" | "approved_kept"
 
@@ -39,9 +42,9 @@ export type FlagExplainEntry = {
 
 export type SessionExplainSummary = {
   flags: FlagExplainEntry[] // one per active flag code, in first-seen order
-  toExplain: string[] // explain + declined: what the student still has to do
+  toExplain: string[] // explain + declined + kept: what the student can (still) explain
   pending: string[]
-  kept: string[]
+  kept: string[] // approved but kept on record (also in toExplain)
 }
 
 const OPEN_STATUSES = new Set(["pending", "under_review", "open"])
@@ -140,7 +143,7 @@ export function sessionExplainSummary(
 
   return {
     flags: entries,
-    toExplain: codesWith("explain", "declined"),
+    toExplain: codesWith("explain", "declined", "approved_kept"),
     pending: codesWith("pending"),
     kept: codesWith("approved_kept"),
   }
@@ -161,11 +164,10 @@ function flagCount(n: number): string {
   return `${n} ${n === 1 ? "flag" : "flags"}`
 }
 
-/** The session picker's note: "2 flags to explain" / "explanation pending" / "reviewed". */
+/** The session picker's note: "2 flags to explain" / "explanation pending". */
 export function explainPickerLabel(summary: SessionExplainSummary): string {
   if (summary.toExplain.length > 0) return `${flagCount(summary.toExplain.length)} to explain`
   if (summary.pending.length > 0) return "explanation pending"
-  if (summary.kept.length > 0) return "reviewed"
   return ""
 }
 
@@ -176,7 +178,7 @@ export function explainButtonLabel(count: number): string {
 
 export type ExplainLinkTarget =
   | { kind: "form"; codes: string[] }
-  | { kind: "request"; appealId: string; why: "pending" | "reviewed" }
+  | { kind: "request"; appealId: string } // a request waiting for review
 
 function newestRequest(entries: FlagExplainEntry[], status: FlagStatus): ExplainRequest | null {
   return latest(
@@ -187,30 +189,126 @@ function newestRequest(entries: FlagExplainEntry[], status: FlagStatus): Explain
 /**
  * Where an "Explain" link lands. The form, ticking the linked flag or everything
  * still to explain; the waiting request when the linked flag (or every flag) was
- * already sent; the reviewed request when every flag was kept.
+ * already sent.
  */
 export function explainLinkTarget(summary: SessionExplainSummary, linkedCode: string | null): ExplainLinkTarget {
   const linked = linkedCode ? summary.flags.find((f) => f.code === linkedCode) : undefined
   if (linked?.status === "pending" && linked.request) {
-    return { kind: "request", appealId: linked.request.appeal_id, why: "pending" }
+    return { kind: "request", appealId: linked.request.appeal_id }
   }
   if (summary.toExplain.length > 0) {
     return { kind: "form", codes: defaultExplainCodes(summary, linkedCode) }
   }
   const pending = newestRequest(summary.flags, "pending")
-  if (pending) return { kind: "request", appealId: pending.appeal_id, why: "pending" }
-  const kept = newestRequest(summary.flags, "approved_kept")
-  if (kept) return { kind: "request", appealId: kept.appeal_id, why: "reviewed" }
+  if (pending) return { kind: "request", appealId: pending.appeal_id }
   return { kind: "form", codes: [] }
 }
 
-export type ExplainOutcome = "waiting" | "still_flagged" | "kept" | "cleared"
+/** Each status's color (lib/attendance/flag-tones.ts). */
+export function statusTone(status: FlagStatus): FlagTone {
+  switch (status) {
+    case "pending":
+      return "pending"
+    case "declined":
+      return "declined"
+    case "approved_kept":
+      return "kept"
+    default:
+      return "flagged"
+  }
+}
+
+export type FlagToneCount = { tone: FlagTone; count: number }
+
+// The ⚑ marker's order: what the student still has to act on first.
+const MARKER_ORDER: FlagTone[] = ["flagged", "declined", "kept", "pending"]
+
+/**
+ * The parts of a session's ⚑ marker (History rows, the Daily Time Record):
+ * how many flags are in each status, in MARKER_ORDER, leaving out empty ones.
+ * Statuses come from `flags` (every active flag); `counted` is what gets
+ * counted: students count distinct flags, staff every stored flag (default).
+ */
+export function flagToneCounts(
+  flags: FlagLike[],
+  requests: ExplainRequest[],
+  counted: { code: string }[] = flags
+): FlagToneCount[] {
+  const toneOf = new Map(sessionExplainSummary(flags, requests).flags.map((e) => [e.code, statusTone(e.status)]))
+  const counts = new Map<FlagTone, number>()
+  for (const f of counted) {
+    const tone = toneOf.get(f.code) ?? "flagged"
+    counts.set(tone, (counts.get(tone) ?? 0) + 1)
+  }
+  return MARKER_ORDER.filter((t) => counts.has(t)).map((tone) => ({ tone, count: counts.get(tone) as number }))
+}
+
+const MARKER_WORDS: Record<"student" | "staff", Record<FlagTone, string>> = {
+  student: {
+    flagged: "to explain",
+    declined: "declined",
+    kept: "kept on record",
+    pending: "pending review",
+    cleared: "cleared",
+  },
+  staff: {
+    flagged: "not explained yet",
+    declined: "with a declined explanation",
+    kept: "kept after review",
+    pending: "with an explanation pending",
+    cleared: "cleared",
+  },
+}
+
+/** The ⚑ marker's hover / screen-reader text: "1 flag to explain, 1 flag pending review". */
+export function flagMarkerLabel(
+  parts: FlagToneCount[],
+  audience: "student" | "staff",
+  cleared = false
+): string {
+  if (parts.length === 0) return cleared ? "Flags cleared" : ""
+  return parts.map((p) => `${flagCount(p.count)} ${MARKER_WORDS[audience][p.tone]}`).join(", ")
+}
+
+export type FlagStatusTagInfo = { tone: FlagTone; label: string }
+
+/**
+ * The small status tag beside a flag; null while nothing was sent about it.
+ * Students read "Pending review" / "Declined" / "Kept on record"; staff read
+ * which explanation the status is about.
+ */
+export function flagStatusTag(entry: FlagExplainEntry, audience: "student" | "staff"): FlagStatusTagInfo | null {
+  const staff = audience === "staff"
+  switch (entry.status) {
+    case "pending":
+      if (staff) return { tone: "pending", label: "Explanation pending" }
+      return { tone: "pending", label: entry.request?.status === "under_review" ? "Under review" : "Pending review" }
+    case "declined":
+      return { tone: "declined", label: staff ? "Explanation declined" : "Declined" }
+    case "approved_kept":
+      return { tone: "kept", label: staff ? "Kept after review" : "Kept on record" }
+    default:
+      return null
+  }
+}
+
+export type ExplainOutcome = "waiting" | "declined" | "still_flagged" | "kept" | "cleared"
 
 export const EXPLAIN_OUTCOME_LABELS: Record<ExplainOutcome, string> = {
   waiting: "Waiting for review",
-  still_flagged: "Still flagged",
-  kept: "Kept by your facilitator",
+  declined: "Declined",
+  still_flagged: "Still flagged", // the request was withdrawn
+  kept: "Kept on record",
   cleared: "Cleared",
+}
+
+/** Each outcome's color (lib/attendance/flag-tones.ts). */
+export const EXPLAIN_OUTCOME_TONES: Record<ExplainOutcome, FlagTone> = {
+  waiting: "pending",
+  declined: "declined",
+  still_flagged: "flagged",
+  kept: "kept",
+  cleared: "cleared",
 }
 
 /**
@@ -229,6 +327,7 @@ export function explainOutcomes(
     if (active.has(code)) {
       if (OPEN_STATUSES.has(requestStatus)) outcome = "waiting"
       else if (requestStatus === "approved") outcome = "kept"
+      else if (requestStatus === "rejected") outcome = "declined"
       else outcome = "still_flagged"
     }
     return { code, label: flagLabel(code), outcome }

@@ -54,13 +54,17 @@ import {
   countFlagsWithCodes,
   explainedCodes,
   flagGroups,
+  keepNoteError,
+  keepNoteHint,
+  keptExplainedCodes,
 } from "@/lib/attendance/flag-clear"
 import { clearSessionFlags } from "@/lib/facilitator/flag-actions"
 import { flagExplanationSummary } from "@/lib/admin/student-request-plan"
 import type { StaffSession } from "@/lib/attendance/staff-session"
 import StaffSessionDetails from "@/components/shared/attendance/StaffSessionDetails"
 import SessionRow from "@/components/facilitator/SessionRow"
-import { FLAG_AMBER } from "@/components/shared/attendance/SessionFlags"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
+import { DTR_WIDTHS, dtrSize } from "@/lib/attendance/dtr-layout"
 
 // ── Data ──────────────────────────────────────────────────────────────
 type Status = "Completed" | "In Progress" | "Not Started"
@@ -475,6 +479,13 @@ const myStudentsStyles = `
   .ms-session-table th:nth-child(3) { width: 18%; }
   .ms-session-table th:nth-child(4) { width: 12%; }
   .ms-session-table th:nth-child(5) { width: 30%; }
+  /* Widened pop-up (dtr-layout.ts): the first four columns get fixed widths
+     that fit a date, a time and hours, so only Status takes the extra room. */
+  .ms-session-table-wide th:nth-child(1) { width: 100px; }
+  .ms-session-table-wide th:nth-child(2) { width: 81px; }
+  .ms-session-table-wide th:nth-child(3) { width: 81px; }
+  .ms-session-table-wide th:nth-child(4) { width: 52px; }
+  .ms-session-table-wide th:nth-child(5) { width: auto; }
   .ms-session-table { width: 100%; border-collapse: collapse; }
   .ms-session-table thead { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 0 8px 6px; border-bottom: 1px solid #F3F4F6; border-top: 1px solid #F3F4F6}
   .ms-session-table th { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 6px 8px 6px; border-bottom: 1px solid #F3F4F6;}
@@ -957,6 +968,13 @@ function MyStudentsContent() {
   const requestExplainedCodes = applyPlan.isFlagCase
     ? explainedCodes(selectedRequest?.flagCodes, activeFlagCodes)
     : []
+  // Keeping a flag this request explains needs a note telling the student why
+  // (Charles 2026-12-11); the server checks it again.
+  const keptCodes = applyPlan.isFlagCase
+    ? keptExplainedCodes(selectedRequest?.flagCodes, activeFlagCodes, flagCodesToClear)
+    : []
+  const keepHint = keepNoteHint(keptCodes)
+  const keepError = keepNoteError(keptCodes, resolutionNote)
 
   const selectedStatusOption = sessionStatusOptions.find(
     (opt) => opt.attendance_session_status_id === editStatus
@@ -1133,6 +1151,8 @@ function MyStudentsContent() {
         .reverse()
         .filter((x) => !dtrShowFlaggedOnly || x.isFlagged)
     : []
+  // The pop-up only widens when a row's colored ⚑ counts need the room.
+  const dtrLayout = dtrSize(selectedStudent?.sessions ?? [])
 
   const detailsStudent = sessionDetails
     ? students.find((s) => s.enrollment_id === sessionDetails.enrollmentId) ?? null
@@ -2877,7 +2897,9 @@ function MyStudentsContent() {
             .join("")
             .toUpperCase()}
           avatarUrl={selectedStudent?.student_avatar_url ?? null}
-          size="wide"
+          // Grows with the colored ⚑ counts in the Daily Time Record (dtr-layout.ts)
+          width={DTR_WIDTHS[dtrLayout].modal}
+          rightWidth={DTR_WIDTHS[dtrLayout].right}
           twoCol
           leftContent={
             selectedStudent && (
@@ -3025,9 +3047,9 @@ function MyStudentsContent() {
                         marginLeft: "auto",
                         padding: "4px 11px",
                         borderRadius: 999,
-                        border: `1.5px solid ${dtrShowFlaggedOnly ? FLAG_AMBER.border : "#E5E7EB"}`,
-                        background: dtrShowFlaggedOnly ? FLAG_AMBER.bg : "#FFFFFF",
-                        color: dtrShowFlaggedOnly ? FLAG_AMBER.text : "#374151",
+                        border: `1.5px solid ${dtrShowFlaggedOnly ? FLAG_TONES.flagged.border : "#E5E7EB"}`,
+                        background: dtrShowFlaggedOnly ? FLAG_TONES.flagged.bg : "#FFFFFF",
+                        color: dtrShowFlaggedOnly ? FLAG_TONES.flagged.text : "#374151",
                         fontSize: 11.5,
                         fontWeight: 600,
                         fontFamily: "var(--font)",
@@ -3070,7 +3092,13 @@ function MyStudentsContent() {
                   <div className="ms-session-empty">No flagged sessions.</div>
                 ) : (
                   <div className="ms-session-table-wrapper">
-                    <table className="ms-session-table">
+                    <table
+                      className={
+                        dtrLayout === "compact"
+                          ? "ms-session-table"
+                          : "ms-session-table ms-session-table-wide"
+                      }
+                    >
                       <thead>
                         <tr>
                           <th>Date</th>
@@ -3317,6 +3345,22 @@ function MyStudentsContent() {
                         <div style={{ fontSize: 11.5, color: "var(--muted, #666)" }}>
                           Cleared flags stay in the session&apos;s flag history. Unticked flags stay on the session.
                         </div>
+                        {keepHint && (
+                          <div
+                            role="note"
+                            style={{
+                              background: FLAG_TONES.kept.bg,
+                              border: `1px solid ${FLAG_TONES.kept.border}`,
+                              borderRadius: 8,
+                              padding: "8px 10px",
+                              fontSize: 12,
+                              lineHeight: 1.45,
+                              color: FLAG_TONES.kept.dark,
+                            }}
+                          >
+                            {keepHint}
+                          </div>
+                        )}
                         <StaffFlagSummary
                           activeFlags={activeFlags}
                           clearances={selectedRequest.flagClearances ?? []}
@@ -3396,6 +3440,7 @@ function MyStudentsContent() {
               <div>
                 <label className="nstp-modal-label">
                   Review Comment / Notes
+                  {keepHint && !isDecisionDisabled ? " (required)" : ""}
                 </label>
                 {selectedRequest?.status === "Canceled" ? (
                   <div className="ms-req-modal-note" style={{ color: "var(--muted)" }}>
@@ -3457,7 +3502,8 @@ function MyStudentsContent() {
                     {isRejecting ? "Rejecting Request..." : "Reject Request"}
                   </button>
                   <button
-                    disabled={isPending || isDecisionDisabled || isApproving || !!leaderValidUntilError}
+                    disabled={isPending || isDecisionDisabled || isApproving || !!leaderValidUntilError || !!keepError}
+                    title={keepError ?? undefined}
                     onClick={async () => {
                       const requestStudent = students.find((s) => s.enrollment_id === selectedRequest.enrollment_id)
                       if (isLeaderRoleTransfer) {
@@ -3518,7 +3564,7 @@ function MyStudentsContent() {
                       setIsApproving(false)
                     }}
                     className="nstp-modal-btn nstp-modal-btn-primary"
-                    style={{ opacity: isPending || isDecisionDisabled || isApproving  || !!leaderValidUntilError ? 0.6 : 1, flex: 1 }}
+                    style={{ opacity: isPending || isDecisionDisabled || isApproving  || !!leaderValidUntilError || !!keepError ? 0.6 : 1, flex: 1 }}
                   >
                     {isApproving
                       ? applyPlan.isTimeRequest && !applyPlan.isFlagCase
