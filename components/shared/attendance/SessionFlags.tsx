@@ -1,7 +1,7 @@
 "use client"
 
-// What a student sees about a flagged session (Concern 1, Step 8b): a chip for
-// lists, the flag panel (what each flag means, how to clear it, and where their
+// What a student sees about a flagged session (Concern 1, Step 8b): a ⚑ count for
+// lists (also used by the facilitator's Daily Time Record), the flag panel (what each flag means, how to clear it, and where their
 // explanation stands), the history of cleared flags, and the heads-up shown on the
 // Attendance page right after a flagged time-in / time-out.
 //
@@ -10,7 +10,7 @@
 
 import Link from "next/link"
 import { IconFlag, IconFlagOff } from "@tabler/icons-react"
-import { studentFlagFootnote, type StudentFlag } from "@/lib/attendance/flag-reasons"
+import { flagCountLabel, studentFlagFootnote, type StudentFlag } from "@/lib/attendance/flag-reasons"
 import type { SessionRequest, StudentFlagClearance } from "@/lib/attendance/session-detail"
 import { explainHref, explainState, requestHref } from "@/lib/student/flag-explain"
 import { manilaDateKey } from "@/lib/student/leader/scan-history"
@@ -48,48 +48,54 @@ function flagWord(n: number): string {
   return n === 1 ? "flag" : "flags"
 }
 
-// ── Chip ──────────────────────────────────────────────────────────────
+// ── Flag count ────────────────────────────────────────────────────────
 
 /**
- * "Flagged" / "2 flags" in amber; a grey "Flag cleared" when only history is left.
- * Only counts flags, so staff flags (FlagReason) work too (facilitator rows, Step 9).
+ * A small amber flag with the number of active flags (⚑ 4), or a grey
+ * crossed-out flag when the session's flags were all cleared. Nothing when the
+ * session never had a flag. The caller counts, so each list matches the pop-up
+ * it opens: students count distinct flags, staff count every stored flag.
+ * Used by the student's History and the facilitator's Daily Time Record.
  */
-export function FlagChip({
-  flags,
+export function FlagCount({
+  count,
   cleared = false,
   small = false,
 }: {
-  flags: Pick<StudentFlag, "code" | "message">[]
+  count: number
   cleared?: boolean
   small?: boolean
 }) {
-  const count = uniqueFlags(flags).length
-  if (count === 0 && !cleared) return null
+  if (count <= 0 && !cleared) return null
   const active = count > 0
+  const label = flagCountLabel(count, cleared)
+  const iconSize = small ? 13 : 14
   return (
     <span
+      role="img"
+      aria-label={label}
+      title={label}
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: 4,
-        padding: small ? "2px 7px" : "2px 8px",
-        borderRadius: 10,
-        fontSize: small ? "10.5px" : "11.5px",
+        gap: 2,
+        fontSize: small ? "11.5px" : "12px",
         fontWeight: 700,
-        lineHeight: 1.35,
+        lineHeight: 1,
         fontFamily: FONT,
         whiteSpace: "nowrap",
-        background: active ? FLAG_AMBER.bg : "#F3F4F6",
         color: active ? FLAG_AMBER.text : GREY.text,
-        border: `1px solid ${active ? FLAG_AMBER.border : GREY.border}`,
+        flexShrink: 0,
       }}
     >
       {active ? (
-        <IconFlag size={small ? 11 : 12} stroke={2.2} aria-hidden="true" />
+        <>
+          <IconFlag size={iconSize} stroke={2.2} color={FLAG_AMBER.icon} aria-hidden="true" />
+          <span aria-hidden="true">{count}</span>
+        </>
       ) : (
-        <IconFlagOff size={small ? 11 : 12} stroke={2.2} aria-hidden="true" />
+        <IconFlagOff size={iconSize} stroke={2.2} aria-hidden="true" />
       )}
-      {active ? (count === 1 ? "Flagged" : `${count} flags`) : "Flag cleared"}
     </span>
   )
 }

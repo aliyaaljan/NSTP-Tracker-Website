@@ -459,39 +459,24 @@ const myStudentsStyles = `
   .ms-modal-right-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
   .ms-session-table-wrapper {overflow: auto; max-height:500px; scrollbar-width: thin; }
   .ms-session-table { width: 100%; border-collapse: collapse; table-layout: fixed;}
-  .ms-session-table th:nth-child(1) { width: 23%; }
-  .ms-session-table th:nth-child(2) { width: 17%; }
-  .ms-session-table th:nth-child(3) { width: 17%; }
+  .ms-session-table th:nth-child(1) { width: 22%; }
+  .ms-session-table th:nth-child(2) { width: 18%; }
+  .ms-session-table th:nth-child(3) { width: 18%; }
   .ms-session-table th:nth-child(4) { width: 12%; }
-  .ms-session-table th:nth-child(5) { width: 23%; }
-  .ms-session-table th:nth-child(6) { width: 15%; }
+  .ms-session-table th:nth-child(5) { width: 30%; }
   .ms-session-table { width: 100%; border-collapse: collapse; }
   .ms-session-table thead { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 0 8px 6px; border-bottom: 1px solid #F3F4F6; border-top: 1px solid #F3F4F6}
   .ms-session-table th { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 6px 8px 6px; border-bottom: 1px solid #F3F4F6;}
   .ms-session-table td { font-size: 12px; color: var(--text); padding: 8px; border-bottom: 1px solid #F3F4F6; }
   .ms-session-table tbody tr:last-child td { border-bottom: none; }
   .ms-session-table  tr:hover { background: #FAFAFA; }
-  .ms-session-table tr.ms-session-row-flagged { background: #FEE2E2; }
-  .ms-session-action-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 100%;
-    background: var(--white);
-    color: var(--muted);
-    cursor: pointer;
-    transition: background 0.12s, color 0.12s;
+  .ms-session-row { cursor: pointer; }
+  .ms-session-row:focus-within { background: #FAFAFA; }
+  .ms-session-row-open {
+    background: none; border: none; padding: 0; margin: 0;
+    font: inherit; color: inherit; text-align: left; cursor: pointer;
   }
-  .ms-session-action-btn:hover {
-    background: #F9FAFB;
-    color: var(--green);
-  }
-  .ms-session-action-btn:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-  }
+  .ms-session-row-open:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 4px; }
   .ms-session-status-badge {
     text-align: center;
     display: inline-block;
@@ -3057,7 +3042,6 @@ function MyStudentsContent() {
                           <th>Time Out</th>
                           <th>Hours</th>
                           <th>Status</th>
-                          <th>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -3068,7 +3052,6 @@ function MyStudentsContent() {
                             onOpenDetails={() =>
                               openSessionDetails(selectedStudent.enrollment_id, sess.id)
                             }
-                            onEdit={() => openEditSession(sess)}
                           />
                         ))}
                       </tbody>

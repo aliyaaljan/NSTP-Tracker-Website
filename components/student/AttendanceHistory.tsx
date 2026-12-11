@@ -6,7 +6,9 @@
 // Step 7: every session (open / closed / voided / corrected) with its status,
 // where the device was at time in / time out vs the student's site, the device
 // used and who recorded it, plus a Details pop-up with a map.
-// Step 8b: a flag chip + amber edge on flagged sessions, an "Explain flag"
+// Step 8b: a flag marker + amber edge on flagged sessions (an amber ⚑ count,
+// the same as the facilitator's Daily Time Record; a grey crossed-out flag once
+// cleared), an "Explain flag"
 // shortcut while an explanation is still needed, and (full variant) a
 // "Flagged only" filter.
 
@@ -27,7 +29,7 @@ import {
   timeOutFallback,
 } from "@/lib/attendance/session-format"
 import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
-import { FlagChip, FLAG_AMBER } from "@/components/shared/attendance/SessionFlags"
+import { FlagCount, FLAG_AMBER, uniqueFlags } from "@/components/shared/attendance/SessionFlags"
 import { explainHref, explainState, needsExplanation } from "@/lib/student/flag-explain"
 
 // ?date= highlight (calendar "View sessions for this day" link)
@@ -36,6 +38,17 @@ const HL_BORDER = "#D4A840"
 
 function isFlagged(row: AttendanceHistoryRow): boolean {
   return row.flag_reasons.length > 0
+}
+
+/** The ⚑ count counts distinct flags, like the flag panel in Details. */
+function FlagMarker({ row, small = false }: { row: AttendanceHistoryRow; small?: boolean }) {
+  return (
+    <FlagCount
+      count={uniqueFlags(row.flag_reasons).length}
+      cleared={(row.flag_history ?? []).length > 0}
+      small={small}
+    />
+  )
 }
 
 /** Still waiting on the student: nothing sent, withdrawn, declined, or a newer flag since. */
@@ -552,11 +565,7 @@ export default function AttendanceHistoryCard({
                       {rowDate(row)}
                     </span>
                     <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginLeft: "auto" }}>
-                      <FlagChip
-                        flags={row.flag_reasons}
-                        cleared={(row.flag_history ?? []).length > 0}
-                        small={isSmallMobile}
-                      />
+                      <FlagMarker row={row} small={isSmallMobile} />
                       <StatusBadge status={row.status} small={isSmallMobile} />
                       <span style={{
                         fontWeight: 700,
@@ -734,12 +743,10 @@ export default function AttendanceHistoryCard({
                       {rowDate(row)}
                     </td>
                     <td style={tdStyle}>
-                      <StatusBadge status={row.status} small={false} />
-                      {(flagged || (row.flag_history ?? []).length > 0) && (
-                        <div style={{ marginTop: 6 }}>
-                          <FlagChip flags={row.flag_reasons} cleared={(row.flag_history ?? []).length > 0} />
-                        </div>
-                      )}
+                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                        <StatusBadge status={row.status} small={false} />
+                        <FlagMarker row={row} />
+                      </div>
                       {row.status === "voided" && row.void_reason && (
                         <div style={{ marginTop: 6, fontSize: "11.5px", color: "#6B7280", wordBreak: "break-word" }}>
                           Reason: {row.void_reason}
