@@ -33,7 +33,7 @@ export const SCENARIO_LABELS: Record<Exclude<TimeScenario, "">, string> = {
   wrong_time: "Wrong time on a session",
   missing: "Missing session (forgot to time in/out)",
   restore: "Restore an auto-timed-out (voided) session",
-  flag: "Explain / correct an off-site flag",
+  flag: "Explain a flagged session",
 }
 
 // Asia/Manila is a fixed UTC+8 offset (no DST) — build an ISO instant from a
@@ -71,21 +71,31 @@ export function manilaYmd(iso: string | null | undefined): string {
   }).format(d)
 }
 
-// Which sessions are selectable for a given scenario.
-export function sessionsForScenario(
-  scenario: TimeScenario,
-  sessions: RequestSessionOption[]
-): RequestSessionOption[] {
+function matchesScenario(scenario: TimeScenario, s: RequestSessionOption): boolean {
   switch (scenario) {
     case "restore":
-      return sessions.filter((s) => s.statusCode === "voided")
+      return s.statusCode === "voided"
     case "flag":
-      return sessions.filter((s) => s.isFlagged)
+      // any flagged session, in progress and voided included (Step 8b)
+      return s.isFlagged
     case "wrong_time":
-      return sessions.filter((s) => s.statusCode !== "voided")
+      // finished sessions only: an in-progress one has no time-out yet
+      return s.statusCode !== "voided" && s.statusCode !== "open"
     default:
-      return sessions
+      return true
   }
+}
+
+// Which sessions are selectable for a given scenario. keepSessionId (a saved
+// request's own session) always stays, e.g. after its flag was cleared, so the
+// edit form doesn't show a blank picker.
+export function sessionsForScenario(
+  scenario: TimeScenario,
+  sessions: RequestSessionOption[],
+  opts: { keepSessionId?: string | null } = {}
+): RequestSessionOption[] {
+  const keep = opts.keepSessionId || null
+  return sessions.filter((s) => s.sessionId === keep || matchesScenario(scenario, s))
 }
 
 export function buildStructuredCorrection(

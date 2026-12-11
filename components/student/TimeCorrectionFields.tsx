@@ -6,7 +6,7 @@ import {
   IconClockHour4,
   IconCalendarExclamation,
   IconRotateClockwise2,
-  IconMapPinOff,
+  IconFlag,
   IconArrowRight,
   IconInfoCircle,
 } from "@tabler/icons-react"
@@ -17,7 +17,9 @@ import {
   type TimeCorrectionState,
   type TimeScenario,
 } from "@/lib/student/time-correction"
+import { studentFlagFootnote } from "@/lib/attendance/flag-reasons"
 import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
+import { uniqueFlags } from "@/components/shared/attendance/SessionFlags"
 
 const P = {
   green: "#1A3C2D",
@@ -77,8 +79,8 @@ const SCENARIO_META: Record<
     hint: "A session was removed and needs to be restored",
   },
   flag: {
-    icon: IconMapPinOff,
-    hint: "Your log was flagged for being off-site",
+    icon: IconFlag,
+    hint: "A session was flagged for your facilitator to review",
   },
 }
 
@@ -95,6 +97,7 @@ export default function TimeCorrectionFields({
   onChange,
   loading = false,
   onHistoryLinkClick,
+  keepSessionId = null,
 }: {
   sessions: RequestSessionOption[]
   value: TimeCorrectionState
@@ -105,14 +108,20 @@ export default function TimeCorrectionFields({
    * Called before navigating, so the caller can save a draft of the form.
    */
   onHistoryLinkClick?: () => void
+  /** A saved request's own session: always listed, even if it no longer matches. */
+  keepSessionId?: string | null
 }) {
   const groupName = useId()
   const set = (patch: Partial<TimeCorrectionState>) =>
     onChange({ ...value, ...patch })
 
   const needsSession = value.scenario && value.scenario !== "missing"
-  const pickable = sessionsForScenario(value.scenario, sessions)
+  const pickable = sessionsForScenario(value.scenario, sessions, { keepSessionId })
   const selected = sessions.find((s) => s.sessionId === value.sessionId)
+  const selectedFlags = selected ? uniqueFlags(selected.flags) : []
+  // The flag scenario's "View history" link opens History on flagged sessions only.
+  const historyHref =
+    value.scenario === "flag" ? `${ATTENDANCE_HISTORY_HREF}?flagged=1` : ATTENDANCE_HISTORY_HREF
 
   const fieldLabel = (text: string, linkText: string) =>
     onHistoryLinkClick ? (
@@ -127,7 +136,7 @@ export default function TimeCorrectionFields({
         }}
       >
         <label style={{ ...labelStyle, marginBottom: 0 }}>{text}</label>
-        <Link href={ATTENDANCE_HISTORY_HREF} onClick={onHistoryLinkClick} style={historyLinkStyle}>
+        <Link href={historyHref} onClick={onHistoryLinkClick} style={historyLinkStyle}>
           {linkText}
         </Link>
       </div>
@@ -237,8 +246,8 @@ export default function TimeCorrectionFields({
             {pickable.map((s) => (
               <option key={s.sessionId} value={s.sessionId}>
                 {s.dateLabel} · {s.timeInLabel}
-                {s.timeOut ? `–${s.timeOutLabel}` : ""} · {s.statusCode}
-                {s.isFlagged ? " · off-site" : ""}
+                {s.timeOut ? `–${s.timeOutLabel}` : ""} · {s.statusLabel || s.statusCode}
+                {s.isFlagged ? " · flagged" : ""}
               </option>
             ))}
           </select>
@@ -339,22 +348,37 @@ export default function TimeCorrectionFields({
         </div>
       )}
 
-      {value.scenario === "flag" && (
+      {/* The picked session's flags (student wording) + whether it counts */}
+      {value.scenario === "flag" && selected && (
         <div
           style={{
             display: "flex",
             gap: 8,
             padding: "10px 12px",
             borderRadius: 8,
-            background: "#FFF4D6",
-            border: "1px solid #D4A840",
+            background: selectedFlags.length > 0 ? "#FFF4D6" : "#F3F4F6",
+            border: `1px solid ${selectedFlags.length > 0 ? "#D4A840" : P.border}`,
           }}
         >
-          <IconInfoCircle size={16} stroke={2} color={P.gold} style={{ flexShrink: 0, marginTop: 1 }} />
-          <p style={{ fontSize: 12, color: "#8B5E1A", margin: 0, lineHeight: 1.5 }}>
-            Your session still counts — the off-site flag is just a marker. Explain it in
-            the details below; your facilitator can review and clear it.
-          </p>
+          {selectedFlags.length > 0 ? (
+            <IconFlag size={16} stroke={2} color={P.gold} style={{ flexShrink: 0, marginTop: 1 }} />
+          ) : (
+            <IconInfoCircle size={16} stroke={2} color={P.muted} style={{ flexShrink: 0, marginTop: 1 }} />
+          )}
+          <div style={{ minWidth: 0, fontSize: 12, color: "#8B5E1A", lineHeight: 1.5 }}>
+            {selectedFlags.length > 0 ? (
+              <>
+                {selectedFlags.map((f, i) => (
+                  <div key={`${f.code}-${i}`} style={{ marginBottom: 6, wordBreak: "break-word" }}>
+                    <span style={{ fontWeight: 700 }}>{f.label}.</span> {f.message}
+                  </div>
+                ))}
+                <div style={{ opacity: 0.9 }}>{studentFlagFootnote(selected.statusCode)}</div>
+              </>
+            ) : (
+              <span style={{ color: P.muted }}>This session has no flags now.</span>
+            )}
+          </div>
         </div>
       )}
     </div>

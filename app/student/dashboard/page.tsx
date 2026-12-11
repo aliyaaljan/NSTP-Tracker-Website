@@ -22,6 +22,8 @@ import { manilaClock } from "@/lib/student/leader/scan-history"
 import LoadingPage from "@/components/shared/LoadingPage"
 import { useStudent } from "@/app/student/StudentContext"
 import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
+import FlagNotice from "@/components/student/FlagNotice"
+import { getMyFlagSummary } from "@/lib/student/attendance-history-actions"
 
 const montserrat = Montserrat({
   subsets: ["latin"],
@@ -207,7 +209,23 @@ export default function StudentDashboardPage() {
     { title: string; status: string; time: string }[]
   >([])
   const [loading, setLoading] = useState(true)
+  // Flagged sessions still needing an explanation (notice above the Hours card).
+  const [flagsToExplain, setFlagsToExplain] = useState(0)
   const { isLeader, isLoading: contextLoading } = useStudent()
+
+  useEffect(() => {
+    let cancelled = false
+    getMyFlagSummary()
+      .then((res) => {
+        if (cancelled) return
+        if (res.ok) setFlagsToExplain(res.data.needExplanation)
+        else console.error("[student/dashboard] flag summary failed", res.error)
+      })
+      .catch((err) => console.error("[student/dashboard] flag summary failed", err))
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     const accepted = localStorage.getItem("privacyAccepted")
@@ -556,6 +574,9 @@ export default function StudentDashboardPage() {
               />
             </div>
           </div>
+
+          {/* Flagged sessions to explain (hidden when none) */}
+          <FlagNotice count={flagsToExplain} isMobile={isMobile} />
 
           {/* Hours Card */}
           <HoursCard

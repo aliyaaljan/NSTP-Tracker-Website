@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   STUDENT_FLAG_FOOTNOTE,
+  studentFlagFootnote,
   toStudentFlag,
   type FlagReason,
 } from "@/lib/attendance/flag-reasons"
@@ -125,10 +126,31 @@ describe("toStudentFlag", () => {
   })
 })
 
-describe("STUDENT_FLAG_FOOTNOTE", () => {
-  it("is the line shown under every flag", () => {
+describe("studentFlagFootnote", () => {
+  it("says a counted session still counts", () => {
     expect(STUDENT_FLAG_FOOTNOTE).toBe(
       "This session still counts toward your hours unless your facilitator voids it."
     )
+    expect(studentFlagFootnote("closed")).toBe(STUDENT_FLAG_FOOTNOTE)
+    expect(studentFlagFootnote("corrected")).toBe(STUDENT_FLAG_FOOTNOTE)
+  })
+
+  it("says an in-progress session will count once timed out", () => {
+    expect(studentFlagFootnote("open")).toBe(
+      "This session will count once you time out, unless your facilitator voids it."
+    )
+  })
+
+  it("says a voided session doesn't count", () => {
+    expect(studentFlagFootnote("voided")).toBe(
+      "This session is voided, so it doesn't count toward your hours."
+    )
+  })
+})
+
+describe("flag-reasons exports", () => {
+  it("no longer limits which codes a student sees", async () => {
+    const mod = await import("@/lib/attendance/flag-reasons")
+    expect(mod).not.toHaveProperty("STUDENT_VISIBLE_FLAG_CODES")
   })
 })

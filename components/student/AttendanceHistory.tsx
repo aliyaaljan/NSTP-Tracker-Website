@@ -6,10 +6,13 @@
 // Step 7: every session (open / closed / voided / corrected) with its status,
 // where the device was at time in / time out vs the student's site, the device
 // used and who recorded it, plus a Details pop-up with a map.
+// Step 8b: a flag chip + amber edge on flagged sessions, an "Explain flag"
+// shortcut while an explanation is still needed, and (full variant) a
+// "Flagged only" filter.
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
-import { IconChevronUp, IconChevronDown } from "@tabler/icons-react"
+import { IconChevronUp, IconChevronDown, IconFlag } from "@tabler/icons-react"
 import type { AttendanceHistoryRow } from "@/lib/student/attendance-history-actions"
 import type { StudentEventDetail } from "@/lib/attendance/session-detail"
 import { formatDateKeyLong } from "@/lib/student/rendered-calendar"
@@ -24,10 +27,21 @@ import {
   timeOutFallback,
 } from "@/lib/attendance/session-format"
 import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
+import { FlagChip, FLAG_AMBER } from "@/components/shared/attendance/SessionFlags"
+import { explainHref, explainState, needsExplanation } from "@/lib/student/flag-explain"
 
 // ?date= highlight (calendar "View sessions for this day" link)
 const HL_BG = "#FFF4D6"
 const HL_BORDER = "#D4A840"
+
+function isFlagged(row: AttendanceHistoryRow): boolean {
+  return row.flag_reasons.length > 0
+}
+
+/** Still waiting on the student: nothing sent, withdrawn, declined, or a newer flag since. */
+function canExplain(row: AttendanceHistoryRow): boolean {
+  return needsExplanation(explainState(row.flag_reasons, row.requests ?? []).state)
+}
 
 const FONT = "'Montserrat', 'Fallback Montserrat'"
 
@@ -64,6 +78,10 @@ interface AttendanceHistoryCardProps {
   highlightDate?: string | null
   /** Class label for the Details pop-up header, e.g. "NSTP 2 CWTS — Paglingayen". */
   classLabel?: string
+  /** Full variant: list only sessions with active flags (?flagged=1). */
+  flaggedOnly?: boolean
+  /** Full variant: the "Flagged only" toggle; omit to hide it. */
+  onFlaggedOnlyChange?: (on: boolean) => void
 }
 
 function rowDate(row: AttendanceHistoryRow): string {
@@ -154,8 +172,11 @@ export default function AttendanceHistoryCard({
   isTablet,
   highlightDate = null,
   classLabel,
+  flaggedOnly = false,
+  onFlaggedOnlyChange,
 }: AttendanceHistoryCardProps) {
   const isFull = variant === "full"
+  const filterOn = isFull && flaggedOnly
   // Cards on phones and tablets; the table needs desktop width for its
   // multi-line Time in / Time out cells.
   const useCards = isMobile || isTablet
@@ -175,24 +196,30 @@ export default function AttendanceHistoryCard({
   const jumpedForRef = useRef<string | null>(null)
   const pendingScrollRef = useRef(false)
 
-  // Sort then paginate (rows arrive newest first)
+  // Filter, sort, then paginate (rows arrive newest first)
+  const visibleRows = useMemo(
+    () => (filterOn ? rows.filter(isFlagged) : rows),
+    [rows, filterOn]
+  )
   const sortedData = useMemo(() => {
     if (!sortField || !sortDirection) {
-      return [...rows]
+      return [...visibleRows]
     }
 
-    return [...rows].sort((a, b) => {
+    return [...visibleRows].sort((a, b) => {
       let comparison = 0
       if (sortField === "date") {
         comparison = startedMs(a) - startedMs(b)
       }
       return sortDirection === "asc" ? comparison : -comparison
     })
-  }, [rows, sortField, sortDirection])
+  }, [visibleRows, sortField, sortDirection])
 
   // Pagination calculations (the "recent" variant shows the newest RECENT_COUNT rows, unpaginated)
-  const totalEntries = rows.length
+  const totalEntries = visibleRows.length
+  const allEntries = rows.length
   const countedEntries = rows.filter((r) => isCounted(r.status)).length
+  const flaggedEntries = rows.filter(isFlagged).length
   const totalPages = Math.max(1, Math.ceil(totalEntries / pageSize))
   const startIndex = (currentPage - 1) * pageSize
   const endIndex = Math.min(startIndex + pageSize, totalEntries)
@@ -225,17 +252,30 @@ export default function AttendanceHistoryCard({
     !!highlightDate &&
     !loading &&
     !error &&
-    !rows.some((r) => r.date === highlightDate)
+    !visibleRows.some((r) => r.date === highlightDate)
+
+  // A filter change (toggle or ?flagged=) starts from page 1.
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [filterOn])
 
   const subtitle = loading
     ? "Loading…"
     : error
       ? null
       : isFull
-        ? `${totalEntries} ${totalEntries === 1 ? "session" : "sessions"} · ${countedEntries} counted`
+        ? `${allEntries} ${allEntries === 1 ? "session" : "sessions"} · ${countedEntries} counted` +
+          (flaggedEntries > 0 ? ` · ${flaggedEntries} flagged` : "")
         : totalEntries === 0
           ? "No sessions yet"
           : `Latest ${Math.min(RECENT_COUNT, totalEntries)} of ${totalEntries}`
+
+  const toggleFlaggedOnly = () => {
+    dismissHighlight()
+    onFlaggedOnlyChange?.(!flaggedOnly)
+  }
+  const showFlagToggle = isFull && !!onFlaggedOnlyChange && (flaggedEntries > 0 || flaggedOnly)
+  const emptyText = filterOn ? "No flagged sessions." : "No attendance records yet."
 
   // Sort function
   const handleSort = (field: SortField) => {
@@ -403,6 +443,32 @@ export default function AttendanceHistoryCard({
           )}
         </div>
 
+        {showFlagToggle && (
+          <button
+            type="button"
+            onClick={toggleFlaggedOnly}
+            aria-pressed={flaggedOnly}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              padding: isSmallMobile ? "5px 10px" : "6px 12px",
+              borderRadius: 999,
+              border: `1.5px solid ${flaggedOnly ? FLAG_AMBER.border : "#E5E7EB"}`,
+              background: flaggedOnly ? FLAG_AMBER.bg : "#FFFFFF",
+              color: flaggedOnly ? FLAG_AMBER.text : "#374151",
+              fontSize: isSmallMobile ? "11.5px" : "12.5px",
+              fontWeight: 700,
+              fontFamily: FONT,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <IconFlag size={13} stroke={2.2} aria-hidden="true" />
+            Flagged only
+          </button>
+        )}
+
         {!isFull && (
           <Link
             href={ATTENDANCE_HISTORY_HREF}
@@ -435,7 +501,7 @@ export default function AttendanceHistoryCard({
             fontFamily: FONT,
           }}
         >
-          No sessions on {formatDateKeyLong(highlightDate)}.
+          No {filterOn ? "flagged " : ""}sessions on {formatDateKeyLong(highlightDate)}.
         </div>
       )}
 
@@ -452,20 +518,24 @@ export default function AttendanceHistoryCard({
             ) : error ? (
               emptyState(error, "alert")
             ) : currentEntries.length === 0 ? (
-              emptyState("No attendance records yet.")
+              emptyState(emptyText)
             ) : currentEntries.map((row) => {
               const hours = sessionHours(row)
+              const flagged = isFlagged(row)
               return (
                 <div
                   key={row.session_id}
                   data-date={row.date ?? undefined}
                   data-highlight={isHighlighted(row) ? "true" : undefined}
+                  data-flagged={flagged ? "true" : undefined}
                   style={{
                     background: isHighlighted(row) ? HL_BG : "#FAFAFA",
                     borderRadius: 8,
                     padding: isSmallMobile ? "10px" : "12px",
                     marginBottom: "6px",
                     border: `1px solid ${isHighlighted(row) ? HL_BORDER : C.border}`,
+                    // amber left edge on flagged sessions
+                    boxShadow: flagged ? `inset 3px 0 0 ${FLAG_AMBER.border}` : undefined,
                     fontFamily: FONT,
                   }}
                 >
@@ -481,7 +551,12 @@ export default function AttendanceHistoryCard({
                     <span style={{ fontWeight: 700, color: C.textDark, fontSize: isSmallMobile ? "12px" : "13px" }}>
                       {rowDate(row)}
                     </span>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, marginLeft: "auto" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginLeft: "auto" }}>
+                      <FlagChip
+                        flags={row.flag_reasons}
+                        cleared={(row.flag_history ?? []).length > 0}
+                        small={isSmallMobile}
+                      />
                       <StatusBadge status={row.status} small={isSmallMobile} />
                       <span style={{
                         fontWeight: 700,
@@ -520,26 +595,53 @@ export default function AttendanceHistoryCard({
                     ))}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelected(row)}
-                    aria-label={`View details for the session on ${rowDate(row)}`}
-                    style={{
-                      marginTop: 10,
-                      width: "100%",
-                      padding: isSmallMobile ? "7px" : "8px",
-                      borderRadius: 8,
-                      border: "1px solid #E5E7EB",
-                      background: "#FFFFFF",
-                      color: "#7B1D1D",
-                      fontSize: isSmallMobile ? "11.5px" : "12px",
-                      fontWeight: 600,
-                      fontFamily: FONT,
-                      cursor: "pointer",
-                    }}
-                  >
-                    View details
-                  </button>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelected(row)}
+                      aria-label={`View details for the session on ${rowDate(row)}`}
+                      style={{
+                        flex: "1 1 130px",
+                        padding: isSmallMobile ? "7px" : "8px",
+                        borderRadius: 8,
+                        border: "1px solid #E5E7EB",
+                        background: "#FFFFFF",
+                        color: "#7B1D1D",
+                        fontSize: isSmallMobile ? "11.5px" : "12px",
+                        fontWeight: 600,
+                        fontFamily: FONT,
+                        cursor: "pointer",
+                      }}
+                    >
+                      View details
+                    </button>
+                    {canExplain(row) && (
+                      <Link
+                        href={explainHref(row.session_id)}
+                        aria-label={`Explain the flag on the session on ${rowDate(row)}`}
+                        style={{
+                          flex: "1 1 130px",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: 5,
+                          padding: isSmallMobile ? "7px" : "8px",
+                          borderRadius: 8,
+                          border: `1px solid ${FLAG_AMBER.border}`,
+                          background: FLAG_AMBER.bg,
+                          color: FLAG_AMBER.text,
+                          fontSize: isSmallMobile ? "11.5px" : "12px",
+                          fontWeight: 700,
+                          fontFamily: FONT,
+                          textDecoration: "none",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        <IconFlag size={13} stroke={2.2} aria-hidden="true" />
+                        Explain flag
+                      </Link>
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -597,15 +699,17 @@ export default function AttendanceHistoryCard({
                 </tr>
               ) : currentEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={6}>{emptyState("No attendance records yet.")}</td>
+                  <td colSpan={6}>{emptyState(emptyText)}</td>
                 </tr>
               ) : currentEntries.map((row, index) => {
                 const hours = sessionHours(row)
+                const flagged = isFlagged(row)
                 return (
                   <tr
                     key={row.session_id}
                     data-date={row.date ?? undefined}
                     data-highlight={isHighlighted(row) ? "true" : undefined}
+                    data-flagged={flagged ? "true" : undefined}
                     style={{
                       borderBottom: index < currentEntries.length - 1 ? `1px solid #F3F4F6` : "none",
                       transition: "background 0.12s ease",
@@ -623,12 +727,19 @@ export default function AttendanceHistoryCard({
                       ...tdStyle,
                       fontWeight: 600,
                       color: "#111827",
-                      boxShadow: isHighlighted(row) ? `inset 3px 0 0 ${HL_BORDER}` : undefined,
+                      // amber left edge on flagged (or ?date= highlighted) rows
+                      boxShadow:
+                        isHighlighted(row) || flagged ? `inset 3px 0 0 ${HL_BORDER}` : undefined,
                     }}>
                       {rowDate(row)}
                     </td>
                     <td style={tdStyle}>
                       <StatusBadge status={row.status} small={false} />
+                      {(flagged || (row.flag_history ?? []).length > 0) && (
+                        <div style={{ marginTop: 6 }}>
+                          <FlagChip flags={row.flag_reasons} cleared={(row.flag_history ?? []).length > 0} />
+                        </div>
+                      )}
                       {row.status === "voided" && row.void_reason && (
                         <div style={{ marginTop: 6, fontSize: "11.5px", color: "#6B7280", wordBreak: "break-word" }}>
                           Reason: {row.void_reason}
@@ -689,6 +800,24 @@ export default function AttendanceHistoryCard({
                       >
                         Details
                       </button>
+                      {canExplain(row) && (
+                        <Link
+                          href={explainHref(row.session_id)}
+                          aria-label={`Explain the flag on the session on ${rowDate(row)}`}
+                          style={{
+                            display: "block",
+                            marginTop: 6,
+                            whiteSpace: "nowrap",
+                            color: FLAG_AMBER.text,
+                            fontSize: "12.5px",
+                            fontWeight: 700,
+                            fontFamily: FONT,
+                            textDecoration: "none",
+                          }}
+                        >
+                          Explain
+                        </Link>
+                      )}
                     </td>
                   </tr>
                 )

@@ -8,6 +8,8 @@ import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
 import AttendanceHeader from "@/components/student/AttendanceHeader"
 import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
 import AttendanceSessionCard from "@/components/shared/AttendanceSessionCard"
+import { FlagHeadsUp } from "@/components/shared/attendance/SessionFlags"
+import type { StudentFlag } from "@/lib/attendance/flag-reasons"
 import { generateQrToken, getMyOpenSession, recordStudentTimeOut, recordLeaderTimeIn, recordLeaderTimeOut } from "@/lib/attendance/qr-actions"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
 import { captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
@@ -101,11 +103,20 @@ export default function QRGenerationPage() {
 
   const [hasOpenSession, setHasOpenSession] = useState(false)
   const [sessionStartedAt, setSessionStartedAt] = useState<string | null>(null)
+  // The open session's flags (Concern 1 Step 8b heads-up above the session card).
+  const [openSessionId, setOpenSessionId] = useState<string | null>(null)
+  const [openFlags, setOpenFlags] = useState<StudentFlag[]>([])
   const [justTimedIn, setJustTimedIn] = useState(false)
   // Time-out confirmation (Concern 1 Step 6): stays until a new session starts
   // or the student leaves the page. dateKey = the session's start date, so the
-  // banner's link highlights that session in History.
-  const [justTimedOut, setJustTimedOut] = useState<{ at: string; dateKey: string | null } | null>(null)
+  // banner's link highlights that session in History. sessionId + flags: the
+  // heads-up under the banner when the closed session is flagged (Step 8b).
+  const [justTimedOut, setJustTimedOut] = useState<{
+    at: string
+    dateKey: string | null
+    sessionId: string | null
+    flags: StudentFlag[]
+  } | null>(null)
   const [timeoutPending, setTimeoutPending] = useState(false)
   const [timeoutFeedback, setTimeoutFeedback] = useState<string | undefined>(undefined)
   const [currentTime, setCurrentTime] = useState(new Date())
@@ -186,6 +197,8 @@ export default function QRGenerationPage() {
     prevOpenRef.current = nowOpen
     setHasOpenSession(nowOpen)
     setSessionStartedAt(res.session?.startedAt ?? null)
+    setOpenSessionId(res.session?.sessionId ?? null)
+    setOpenFlags(res.session?.flags ?? [])
     initialLoadedRef.current = true
   }, [])
 
@@ -325,12 +338,21 @@ export default function QRGenerationPage() {
     return () => clearInterval(id)
   }, [generated, runGenerate])
 
-  const showTimedOut = (at: string | undefined, startedAt: string | null) => {
+  const showTimedOut = (
+    at: string | undefined,
+    startedAt: string | null,
+    sessionId: string | null,
+    flags: StudentFlag[]
+  ) => {
     const key = startedAt ? manilaDateKey(startedAt) : null
     setJustTimedOut({
       at: at ?? new Date().toISOString(),
       dateKey: isDateKey(key) ? key : null,
+      sessionId,
+      flags,
     })
+    setOpenSessionId(null)
+    setOpenFlags([])
     setJustTimedIn(false)
     if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
   }
@@ -357,7 +379,7 @@ export default function QRGenerationPage() {
       setHasOpenSession(false)
       setSessionStartedAt(null)
       setTimeoutFeedback(undefined)
-      showTimedOut(res.result?.effective_at, startedAt)
+      showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
     } else {
       setTimeoutFeedback(res.error)
     }
@@ -386,6 +408,8 @@ export default function QRGenerationPage() {
       if (res.ok) {
         setJustTimedOut(null)
         setHasOpenSession(true)
+        setOpenSessionId(res.result?.session_id ?? null)
+        setOpenFlags(res.flags ?? [])
         setTimeoutFeedback(undefined)
         loadSessionStatus()
       } else {
@@ -396,7 +420,7 @@ export default function QRGenerationPage() {
       if (res.ok) {
         setHasOpenSession(false)
         setTimeoutFeedback(undefined)
-        showTimedOut(res.result?.effective_at, startedAt)
+        showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
         loadSessionStatus()
       } else {
         setTimeoutFeedback(res.error)
@@ -1194,6 +1218,20 @@ export default function QRGenerationPage() {
                 View history →
               </Link>
             </div>
+          )}
+
+          {/* Flagged time-out: what was flagged + the explain shortcut */}
+          {justTimedOut && !hasOpenSession && (
+            <FlagHeadsUp
+              sessionId={justTimedOut.sessionId}
+              flags={justTimedOut.flags}
+              isSmallMobile={isSmallMobile}
+            />
+          )}
+
+          {/* Open session flagged at time-in (QR or leader self time-in) */}
+          {hasOpenSession && (
+            <FlagHeadsUp sessionId={openSessionId} flags={openFlags} isSmallMobile={isSmallMobile} />
           )}
 
           {hasOpenSession ? (

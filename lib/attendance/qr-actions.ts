@@ -12,6 +12,7 @@ import { encryptQrBinary, decryptQrToken, type DecryptedQr } from "@/lib/attenda
 import { lookupId } from "@/lib/lookups"
 import { getOrCreateDeviceId } from "@/lib/attendance/device-id"
 import { isValidGeo, LOCATION_REQUIRED, type GeoInput } from "@/lib/attendance/geo-validate"
+import { toStudentFlag, type FlagReason, type StudentFlag } from "@/lib/attendance/flag-reasons"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -54,6 +55,28 @@ async function getRequestClientMeta() {
     null
   const { device_type, browser, os } = parseUserAgent(ua)
   return { device_type, browser, os, ip_address: ip }
+}
+
+// The flags on the caller's own session right after a self time-in / time-out, in
+// student wording (Concern 1 Step 8b heads-up). Never fails the action: on a read
+// error the student just doesn't see the heads-up.
+async function readStudentFlags(
+  service: ReturnType<typeof createSupabaseServiceClient>,
+  sessionId: string | null | undefined,
+  enrollmentId: string
+): Promise<StudentFlag[]> {
+  if (!sessionId) return []
+  const { data, error } = await service
+    .from("attendance_session")
+    .select("flag_reasons")
+    .eq("attendance_session_id", sessionId)
+    .eq("enrollment_id", enrollmentId)
+    .maybeSingle()
+  if (error) {
+    console.error("[readStudentFlags] query failed", error)
+    return []
+  }
+  return ((data?.flag_reasons ?? []) as FlagReason[]).map(toStudentFlag)
 }
 
 // Location is mandatory (Concern 1, Decision 2): every caller validates `geo`
@@ -301,7 +324,7 @@ export async function recordScan(
 // Used by student time-out UI and leader self time-in/out toggle.
 // ---------------------------------------------------------------------------
 export async function getMyOpenSession(): Promise<
-  | { ok: true; session: { sessionId: string; startedAt: string } | null }
+  | { ok: true; session: { sessionId: string; startedAt: string; flags: StudentFlag[] } | null }
   | { ok: false; error: string }
 > {
   const supabase = await createSupabaseServerClient()
@@ -317,7 +340,7 @@ export async function getMyOpenSession(): Promise<
 
   const { data, error } = await service
     .from("attendance_session")
-    .select("attendance_session_id, started_at")
+    .select("attendance_session_id, started_at, flag_reasons")
     .eq("enrollment_id", enrollment.enrollmentId)
     .eq("attendance_session_status_id", openStatusId)
     .order("started_at", { ascending: false })
@@ -336,6 +359,8 @@ export async function getMyOpenSession(): Promise<
     session: {
       sessionId: data.attendance_session_id,
       startedAt: data.started_at,
+      // student wording only (no staff message / meta)
+      flags: ((data.flag_reasons ?? []) as FlagReason[]).map(toStudentFlag),
     },
   }
 }
@@ -347,7 +372,9 @@ export async function getMyOpenSession(): Promise<
 // ---------------------------------------------------------------------------
 export async function recordStudentTimeOut(
   studentGeo: GeoInput
-): Promise<{ ok: true; result: AttendanceResult } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; result: AttendanceResult; flags: StudentFlag[] } | { ok: false; error: string }
+> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
@@ -377,7 +404,9 @@ export async function recordStudentTimeOut(
     return { ok: false, error: "Could not record time-out. You may not have an open session." }
   }
 
-  return { ok: true, result: data as AttendanceResult }
+  const result = data as AttendanceResult
+  const flags = await readStudentFlags(service, result?.session_id, enrollmentId)
+  return { ok: true, result, flags }
 }
 
 // ---------------------------------------------------------------------------
@@ -387,7 +416,9 @@ export async function recordStudentTimeOut(
 // ---------------------------------------------------------------------------
 export async function recordLeaderTimeIn(
   leaderGeo: GeoInput
-): Promise<{ ok: true; result: AttendanceResult } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; result: AttendanceResult; flags: StudentFlag[] } | { ok: false; error: string }
+> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
@@ -415,7 +446,9 @@ export async function recordLeaderTimeIn(
     return { ok: false, error: "Could not record time-in. You may already have an open session." }
   }
 
-  return { ok: true, result: data as AttendanceResult }
+  const result = data as AttendanceResult
+  const flags = await readStudentFlags(service, result?.session_id, leaderEnrollment.enrollmentId)
+  return { ok: true, result, flags }
 }
 
 // ---------------------------------------------------------------------------
@@ -425,7 +458,9 @@ export async function recordLeaderTimeIn(
 // ---------------------------------------------------------------------------
 export async function recordLeaderTimeOut(
   leaderGeo: GeoInput
-): Promise<{ ok: true; result: AttendanceResult } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; result: AttendanceResult; flags: StudentFlag[] } | { ok: false; error: string }
+> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
@@ -454,5 +489,7 @@ export async function recordLeaderTimeOut(
     return { ok: false, error: "Could not record time-out. You may not have an open session." }
   }
 
-  return { ok: true, result: data as AttendanceResult }
+  const result = data as AttendanceResult
+  const flags = await readStudentFlags(service, result?.session_id, leaderEnrollment.enrollmentId)
+  return { ok: true, result, flags }
 }

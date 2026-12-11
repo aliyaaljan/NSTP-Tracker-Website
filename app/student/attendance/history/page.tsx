@@ -3,10 +3,11 @@
 // Attendance → History tab (Concern 1 Step 5). Lists all the student's
 // sessions; moved here from the Profile page, which now shows only the latest 5.
 // ?date=YYYY-MM-DD (from the dashboard calendar / time-out banner) jumps to and
-// highlights that day (Step 6).
+// highlights that day (Step 6). ?flagged=1 (dashboard flag notice) lists only
+// flagged sessions; the "Flagged only" toggle keeps it in the URL (Step 8b).
 
 import { Suspense, useEffect, useState } from "react"
-import { useSearchParams } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { Montserrat } from "next/font/google"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
 import LoadingPage from "@/components/shared/LoadingPage"
@@ -43,8 +44,21 @@ function HistoryFallback() {
 function AttendanceHistoryContent() {
   const { isMobile, isSmallMobile, isTablet } = useIsMobile()
   const { isLeader, isLoading: contextLoading, studentData } = useStudent()
-  const dateParam = useSearchParams().get("date")
+  const searchParams = useSearchParams()
+  const pathname = usePathname()
+  const dateParam = searchParams.get("date")
   const highlightDate = isDateKey(dateParam) ? dateParam : null
+  const flaggedOnly = searchParams.get("flagged") === "1"
+  const setFlaggedOnly = (on: boolean) => {
+    const next = new URLSearchParams(searchParams.toString())
+    if (on) next.set("flagged", "1")
+    else next.delete("flagged")
+    const qs = next.toString()
+    // The native history API (Next syncs useSearchParams with it) updates the URL
+    // with no server round-trip; router.replace can be dropped while a server
+    // action is still in flight.
+    window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname)
+  }
   const [rows, setRows] = useState<AttendanceHistoryRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -140,6 +154,8 @@ function AttendanceHistoryContent() {
             isTablet={isTablet}
             highlightDate={highlightDate}
             classLabel={profile.sectionName}
+            flaggedOnly={flaggedOnly}
+            onFlaggedOnlyChange={setFlaggedOnly}
           />
         </main>
       </div>

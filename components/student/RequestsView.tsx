@@ -2,7 +2,8 @@
 
 "use client"
 
-import { useEffect, useState, useTransition, useRef } from "react"
+import { Suspense, useEffect, useState, useTransition, useRef } from "react"
+import { usePathname, useSearchParams } from "next/navigation"
 import { Montserrat } from "next/font/google"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
 import ProfilePill from "@/components/shared/StudentProfilePill"
@@ -15,10 +16,14 @@ import {
   cancelStudentRequest,
 } from "@/lib/student/appeal-actions"
 import {
+  getMyAttendanceHistory,
   getMySessionsForRequest,
+  type AttendanceHistoryRow,
   type RequestSessionOption,
 } from "@/lib/student/attendance-history-actions"
 import TimeCorrectionFields from "@/components/student/TimeCorrectionFields"
+import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
+import { explainPrompt, explainTitle } from "@/lib/student/flag-explain"
 import {
   EMPTY_TIME_CORRECTION,
   buildStructuredCorrection,
@@ -133,6 +138,8 @@ interface RequestItem {
 }
 
 const LEADER_ROLE_TRANSFER_CODE = "leader role transfer"
+const HOUR_ADJUSTMENT_CODE = "hour adjustment"
+const DEFAULT_BODY_PLACEHOLDER = "Describe your request or concern..."
 
 function getLeaderValidUntilError(value: string, termRange: { start_date: string; end_date: string } | null): string {
   if (!value) return ""
@@ -228,10 +235,29 @@ function StatusBadge({ status }: { status: RequestItem["status"] }) {
   )
 }
 
+// Deep links (Concern 1 Step 8b) read the URL with useSearchParams, which needs
+// a Suspense boundary for the build's static pass.
+//   ?scenario=flag&session=<id> — "Explain this flag": Send Request, pre-filled
+//   ?request=<id>                — open one of the student's requests
 export default function RequestsView() {
+  return (
+    <Suspense fallback={<RequestsFallback />}>
+      <RequestsViewContent />
+    </Suspense>
+  )
+}
+
+function RequestsFallback() {
+  const { isLeader } = useStudent()
+  return <LoadingPage Sidebar={() => <StudentSidebar isLeader={isLeader} />} />
+}
+
+function RequestsViewContent() {
   // Use StudentContext instead of fetching locally
   const { isLeader: isCurrentUserLeader, isLoading: contextLoading } =
     useStudent()
+  const searchParams = useSearchParams()
+  const pathname = usePathname()
 
   const [showModal, setShowModal] = useState(false)
   const [showWithdrawConfirm, setShowWithdrawConfirm] = useState(false)
@@ -289,6 +315,12 @@ export default function RequestsView() {
   const [editTypeId, setEditTypeId] = useState<string>("")
   const [selectedTypeId, setSelectedTypeId] = useState<string>("")
   const [uploadZoneHover, setUploadZoneHover] = useState(false)
+  // "View session details" from the review modal (shared Session details pop-up).
+  const [detailSession, setDetailSession] = useState<AttendanceHistoryRow | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  // The deep link (URL query) already handled, so a list refresh doesn't replay it.
+  const handledLinkRef = useRef<string | null>(null)
+  const requestsRef = useRef<RequestItem[]>([])
 
   const isEditable = Boolean(
     selectedRequest &&
@@ -306,7 +338,7 @@ export default function RequestsView() {
   const loadRequests = async (enrollmentId: string) => {
     const res = await getStudentRequests(enrollmentId)
     if (res.ok) {
-      console.log("requests:", res.data)
+      requestsRef.current = res.data
       setRequests(res.data)
     }
   }
@@ -347,7 +379,7 @@ export default function RequestsView() {
       })
 
     getStudentDashboard()
-      .then((res) => {
+      .then(async (res) => {
         if (cancelled) return
         if (res.ok) {
           setProfile({
@@ -356,7 +388,8 @@ export default function RequestsView() {
             sectionName: res.data.sectionName ?? "",
             avatarUrl: res.data.avatarUrl ?? null,
           })
-          if (res.data.enrollmentId) loadRequests(res.data.enrollmentId)
+          // Awaited so the page (and a ?request= / ?scenario= link) sees the list.
+          if (res.data.enrollmentId) await loadRequests(res.data.enrollmentId)
         }
       })
       .catch((err) => {
@@ -965,6 +998,130 @@ export default function RequestsView() {
     addToast(message, "error")
   }
 
+  // Open one request in the Review modal (row click and ?request= links).
+  function openRequest(request: RequestItem) {
+    setSelectedRequest(request)
+    setShowWithdrawConfirm(false)
+    setEditTitle(request.title)
+    setEditBody(request.body)
+    setEditFiles(request.attachments ?? [])
+    setEditLeaderValidUntil(request.leaderRoleExpiresAt ?? "")
+    setEditLeaderValidUntilError("")
+
+    // Find the UUID that matches string name
+    const matchingType = requestType.find((t) => t.name === request.type)
+    setEditTypeId(
+      matchingType
+        ? matchingType.appeal_type_id
+        : requestType[0]?.appeal_type_id || ""
+    )
+  }
+
+  // The shared Session details pop-up for the request's session.
+  async function openSessionDetails(sessionId: string) {
+    setDetailLoading(true)
+    try {
+      const res = await getMyAttendanceHistory()
+      if (!res.ok) {
+        showError(res.error)
+        return
+      }
+      const row = res.data.find((r) => r.session_id === sessionId)
+      if (row) setDetailSession(row)
+      else showError("That session couldn't be found.")
+    } catch (err) {
+      console.error("[RequestsView] getMyAttendanceHistory failed", err)
+      showError("Failed to load the session. Please try again.")
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  // Deep links (see RequestsView above). Runs once the request types and the
+  // student's requests have loaded, then cleans the URL.
+  const deepLinkKey = searchParams.toString()
+  useEffect(() => {
+    if (loading || requestType.length === 0) return
+    const scenario = searchParams.get("scenario")
+    const sessionParam = searchParams.get("session")
+    const requestParam = searchParams.get("request")
+    if (!requestParam && scenario !== "flag") {
+      handledLinkRef.current = null // the same link may be followed again later
+      return
+    }
+    if (handledLinkRef.current === deepLinkKey) return
+    handledLinkRef.current = deepLinkKey
+
+    // Native history API (Next syncs useSearchParams with it): no server
+    // round-trip, so it can't be dropped like router.replace was while the
+    // form's session-picker server action was still in flight.
+    const clearUrl = () => window.history.replaceState(null, "", pathname)
+    setDetailSession(null) // a link followed from a Session details pop-up on this page
+
+    if (requestParam) {
+      const r = requestsRef.current.find((x) => x.id === requestParam)
+      if (r) {
+        setShowModal(false)
+        openRequest(r)
+      } else {
+        showError("That request couldn't be found.")
+      }
+      clearUrl()
+      return
+    }
+
+    // ?scenario=flag&session=<id>
+    ;(async () => {
+      let options: RequestSessionOption[] = []
+      try {
+        const res = await getMySessionsForRequest()
+        if (res.ok) {
+          options = res.data
+          setSessionOptions(options)
+        }
+      } catch (err) {
+        // still open the form; the picker loads again when it opens
+        console.error("[RequestsView] getMySessionsForRequest failed", err)
+      }
+
+      // Already explained and waiting for review? Open that request, no duplicate.
+      const waiting = sessionParam
+        ? requestsRef.current.find(
+            (r) =>
+              r.attendanceSessionId === sessionParam &&
+              !r.requestedTimeIn &&
+              !r.requestedTimeOut &&
+              ["pending review", "under review"].includes(normalizeStatus(r.status))
+          )
+        : undefined
+      if (waiting) {
+        setShowModal(false)
+        openRequest(waiting)
+        addToast("You already sent an explanation for this session.", "success")
+        clearUrl()
+        return
+      }
+
+      const hourType = requestType.find((t) => t.code === HOUR_ADJUSTMENT_CODE)
+      if (hourType) setFormTypeId(hourType.appeal_type_id)
+      // A session with no flags now opens the scenario with nothing picked.
+      const flagged = options.find((s) => s.sessionId === sessionParam && s.isFlagged)
+      setTimeCorrection({
+        ...EMPTY_TIME_CORRECTION,
+        scenario: "flag",
+        sessionId: flagged?.sessionId ?? "",
+      })
+      if (flagged) {
+        // keep a title restored from a draft
+        setFormTitle((prev) => (prev.trim() ? prev : explainTitle(flagged.flags, flagged.dateKey)))
+      }
+      setSelectedRequest(null)
+      setShowModal(true)
+      clearUrl()
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, requestType, deepLinkKey])
+
   useEffect(() => {
     function handleClickOutsideRequestFilter(event: MouseEvent) {
       if (
@@ -989,6 +1146,42 @@ export default function RequestsView() {
     requestType.find((t) => t.appeal_type_id === editTypeId)?.name ?? ""
   const editIsTimeRequest = editSelectedTypeName === "Hour Adjustment"
   const editIsLeaderRoleTransfer = requestType.find((t) => t.appeal_type_id === editTypeId)?.code === LEADER_ROLE_TRANSFER_CODE
+
+  // Explaining a flag: the Details prompt asks about the picked session's flags.
+  const isFlagExplanation = isTimeRequest && timeCorrection.scenario === "flag"
+  const formFlagSession = isFlagExplanation
+    ? sessionOptions.find((s) => s.sessionId === timeCorrection.sessionId)
+    : undefined
+  const formBodyPlaceholder = isFlagExplanation
+    ? explainPrompt(formFlagSession?.flags.map((f) => f.code) ?? [])
+    : DEFAULT_BODY_PLACEHOLDER
+
+  function handleTimeCorrectionChange(next: TimeCorrectionState) {
+    setTimeCorrection(next)
+    // Picking a flagged session fills an empty title ("Off-site time-in · Dec 10").
+    if (
+      next.scenario === "flag" &&
+      next.sessionId &&
+      next.sessionId !== timeCorrection.sessionId &&
+      !formTitle.trim()
+    ) {
+      const s = sessionOptions.find((o) => o.sessionId === next.sessionId)
+      if (s?.isFlagged) setFormTitle(explainTitle(s.flags, s.dateKey))
+    }
+  }
+
+  // The edit picker keeps the request's own session listed (e.g. after its flag
+  // was cleared) while the student stays on the request's original scenario.
+  const editOriginalScenario = selectedRequest
+    ? inferTimeCorrectionState(selectedRequest, sessionOptions).scenario
+    : ""
+  const editKeepSessionId =
+    selectedRequest && editTimeCorrection.scenario === editOriginalScenario
+      ? selectedRequest.attendanceSessionId ?? null
+      : null
+  const selectedRequestSession = selectedRequest?.attendanceSessionId
+    ? sessionOptions.find((s) => s.sessionId === selectedRequest.attendanceSessionId)
+    : undefined
 
   function sortWithOthersLast<T extends { name: string }>(types: T[]): T[] {
     return [...types].sort((a, b) => {
@@ -1921,24 +2114,7 @@ export default function RequestsView() {
                     <div
                       key={request.id}
                       className="request-item"
-                      onClick={() => {
-                        setSelectedRequest(request)
-                        setEditTitle(request.title)
-                        setEditBody(request.body)
-                        setEditFiles(request.attachments ?? [])
-                        setEditLeaderValidUntil(request.leaderRoleExpiresAt ?? "")
-                        setEditLeaderValidUntilError("")
-
-                        // Find the UUID that matches string name
-                        const matchingType = requestType.find(
-                          (t) => t.name === request.type
-                        )
-                        setEditTypeId(
-                          matchingType
-                            ? matchingType.appeal_type_id
-                            : requestType[0]?.appeal_type_id || ""
-                        )
-                      }}
+                      onClick={() => openRequest(request)}
                       style={{
                         position: "relative",
                         paddingLeft: 34,
@@ -2390,7 +2566,7 @@ export default function RequestsView() {
                 <TimeCorrectionFields
                   sessions={sessionOptions}
                   value={timeCorrection}
-                  onChange={setTimeCorrection}
+                  onChange={handleTimeCorrectionChange}
                   loading={sessionsLoading}
                   onHistoryLinkClick={() =>
                     saveRequestDraft({
@@ -2423,7 +2599,7 @@ export default function RequestsView() {
                   className="input-field"
                   value={formBody}
                   onChange={(e) => setFormBody(e.target.value)}
-                  placeholder="Describe your request or concern..."
+                  placeholder={formBodyPlaceholder}
                   rows={4}
                   maxLength={500}
                   required
@@ -2956,7 +3132,58 @@ export default function RequestsView() {
                     value={editTimeCorrection}
                     onChange={setEditTimeCorrection}
                     loading={sessionsLoading}
+                    keepSessionId={editKeepSessionId}
                   />
+                </div>
+              )}
+
+              {/* The session this request is about, with its full details */}
+              {selectedRequest.attendanceSessionId && (selectedRequestSession || sessionsLoading) && (
+                <div
+                  style={{
+                    marginBottom: 16,
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "#F6F5EF",
+                    fontSize: 12.5,
+                    color: C.textDark,
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "6px 12px",
+                  }}
+                >
+                  <span style={{ minWidth: 0, wordBreak: "break-word" }}>
+                    <span style={{ fontWeight: 700 }}>Session:</span>{" "}
+                    {selectedRequestSession
+                      ? `${selectedRequestSession.dateLabel} · ${selectedRequestSession.timeInLabel}${
+                          selectedRequestSession.timeOut ? `–${selectedRequestSession.timeOutLabel}` : ""
+                        } · ${selectedRequestSession.statusLabel}${
+                          selectedRequestSession.isFlagged ? " · flagged" : ""
+                        }`
+                      : "Loading…"}
+                  </span>
+                  {selectedRequestSession && (
+                    <button
+                      type="button"
+                      onClick={() => openSessionDetails(selectedRequestSession.sessionId)}
+                      disabled={detailLoading}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        color: "#7B1D1D",
+                        fontFamily: "inherit",
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: detailLoading ? "wait" : "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {detailLoading ? "Loading…" : "View session details →"}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3424,6 +3651,18 @@ export default function RequestsView() {
           </div>
         </div>
       )}
+
+      {/* Above the Review modal (same z-index, later in the page). The wrapper
+          gives the pop-up's header the page font (NstpModal inherits it). */}
+      <div style={{ fontFamily: "'Montserrat', 'Fallback Montserrat', sans-serif" }}>
+        <SessionDetailsModal
+          open={detailSession !== null}
+          onClose={() => setDetailSession(null)}
+          session={detailSession}
+          classLabel={profile.sectionName}
+          isMobile={isMobile}
+        />
+      </div>
 
       {/* saffi - hanggang last div */}
       <div

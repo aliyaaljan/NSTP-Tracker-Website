@@ -3,15 +3,22 @@
 // "Session details" pop-up for a student's own session (Concern 1, Step 7):
 // status + hours, a map of where their device was at time in / time out against
 // the class sites, and a card per event (time, distance from their site, device,
-// who recorded it). Facilitator/admin variants come in Steps 9 and 13.
+// who recorded it). Step 8b adds the session's flags (how to clear them, where the
+// explanation stands), the flags cleared earlier, and the requests about it.
+// Facilitator/admin variants come in Steps 9 and 13.
 
 import dynamic from "next/dynamic"
+import Link from "next/link"
 import type { ReactNode } from "react"
 import { NstpModal } from "@/components/shared/Modal"
 import type {
+  SessionRequest,
   StudentEventDetail,
   StudentSessionDetail,
 } from "@/lib/attendance/session-detail"
+import { FlagHistory, FlagPanel } from "@/components/shared/attendance/SessionFlags"
+import { requestHref } from "@/lib/student/flag-explain"
+import { manilaDateKey } from "@/lib/student/leader/scan-history"
 import {
   accuracyLabel,
   deviceLabel,
@@ -141,6 +148,15 @@ function SessionDetailsBody({
         )}
       </div>
 
+      {/* Flags: active ones (with how to clear them), then the ones cleared earlier */}
+      <FlagPanel
+        sessionId={session.session_id}
+        status={session.status}
+        flags={session.flag_reasons}
+        requests={session.requests ?? []}
+      />
+      <FlagHistory clearances={session.flag_history ?? []} />
+
       {/* Map, or why there is none */}
       {markers.length > 0 ? (
         <>
@@ -207,6 +223,75 @@ function SessionDetailsBody({
 
       <EventCard kind="in" event={session.time_in} status={session.status} />
       <EventCard kind="out" event={session.time_out} status={session.status} />
+
+      <SessionRequests requests={session.requests ?? []} />
+    </div>
+  )
+}
+
+// Student wording for a request status (RequestsView shows "Rejected" as "Declined").
+function requestStatusLabel(r: SessionRequest): string {
+  if (r.status === "rejected") return "Declined"
+  return r.status_name || r.status
+}
+
+/** "Requests about this session": the student's own requests linked to it. */
+function SessionRequests({ requests }: { requests: SessionRequest[] }) {
+  if (requests.length === 0) return null
+  return (
+    <div style={{ fontFamily: FONT }}>
+      <div
+        style={{
+          fontSize: 11,
+          fontWeight: 700,
+          color: T.maroon,
+          textTransform: "uppercase",
+          letterSpacing: "0.6px",
+          marginBottom: 6,
+        }}
+      >
+        Requests about this session
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {[...requests].reverse().map((r) => (
+          <div
+            key={r.appeal_id}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "4px 12px",
+              flexWrap: "wrap",
+              background: T.soft,
+              border: `1px solid ${T.border}`,
+              borderRadius: 10,
+              padding: "8px 12px",
+            }}
+          >
+            <div style={{ minWidth: 0, flex: "1 1 180px" }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: T.text, wordBreak: "break-word" }}>
+                {r.title}
+              </div>
+              <div style={{ fontSize: 11.5, color: T.muted, marginTop: 1 }}>
+                {requestStatusLabel(r)} · Sent {formatDateKeyLong(manilaDateKey(r.created_at))}
+              </div>
+            </div>
+            <Link
+              href={requestHref(r.appeal_id)}
+              aria-label={`View request: ${r.title}`}
+              style={{
+                fontSize: 12.5,
+                fontWeight: 700,
+                color: T.maroon,
+                textDecoration: "none",
+                whiteSpace: "nowrap",
+              }}
+            >
+              View →
+            </Link>
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
