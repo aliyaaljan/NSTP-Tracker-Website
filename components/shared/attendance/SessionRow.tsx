@@ -1,6 +1,7 @@
 "use client"
 
-// One row of the facilitator's Daily Time Record (My Students → student pop-up).
+// One row of the staff Daily Time Record (DailyTimeRecord.tsx: the facilitator's
+// My Students pop-up and the admin's "View sessions" pop-up).
 // Moved out of app/facilitator/my-students/page.tsx in Concern 1 Step 9:
 //   • clicking anywhere on the row opens Session details, which also holds
 //     "Edit session" (so the row has no action buttons). The date is a real
@@ -9,7 +10,7 @@
 //     status (amber not explained yet, red declined, purple kept, blue
 //     explanation pending), and hovering the row shows the full flag messages
 //     with each flag's status in a tooltip.
-// The page's ms-session-* styles apply (this always renders inside the page).
+// DailyTimeRecord's dtr-* styles apply (this always renders inside its table).
 
 import { useRef, useState } from "react"
 import { createPortal } from "react-dom"
@@ -46,7 +47,7 @@ export default function SessionRow({
   return (
     <tr
       ref={rowRef}
-      className="ms-session-row"
+      className="dtr-row"
       onClick={() => {
         // The tooltip sits above the pop-ups (z-index 9999), so hide it first.
         setFlagCoords(null)
@@ -64,7 +65,7 @@ export default function SessionRow({
         {/* Its click bubbles to the row, so Enter / Space open details too. */}
         <button
           type="button"
-          className="ms-session-row-open"
+          className="dtr-row-open"
           aria-label={`Session details, ${session.date}`}
         >
           {session.date}
@@ -75,7 +76,7 @@ export default function SessionRow({
       <td>{session.hours}</td>
       <td>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 6px" }}>
-          <span className="ms-session-status-badge" style={{ background: status.bg, color: status.color }}>
+          <span className="dtr-status-badge" style={{ background: status.bg, color: status.color }}>
             {status.label}
           </span>
           {flagged && <FlagCount parts={parts} label={flagMarkerLabel(parts, "staff")} />}

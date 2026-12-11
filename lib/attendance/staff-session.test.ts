@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
-import { pinLeans, scannerLine, sessionMarkers, type StaffSession } from "@/lib/attendance/staff-session"
-import type { EventDetail, SiteProximity } from "@/lib/attendance/session-detail"
+import { pinLeans, scannerLine, sessionMarkers, toStaffSession, type StaffSession } from "@/lib/attendance/staff-session"
+import type { EventDetail, SessionDetail, SiteProximity } from "@/lib/attendance/session-detail"
+import type { FlagReason } from "@/lib/attendance/flag-reasons"
 
 const prox: SiteProximity = {
   on_site: true,
@@ -154,5 +155,85 @@ describe("pinLeans", () => {
     expect(
       pinLeans([P("in", "in", 0), P("scan-in", "scan", 10), P("out", "out", 200)], 30)
     ).toEqual({ in: -40, "scan-in": 40, out: 0 })
+  })
+})
+
+function detail(p: Partial<SessionDetail> = {}): SessionDetail {
+  return {
+    session_id: "sess-1",
+    date: "2026-12-11",
+    started_at: "2026-12-10T17:53:00Z", // Dec 11, 01:53 AM in Manila
+    ended_at: "2026-12-10T17:54:00Z",
+    duration_minute: 1,
+    hours: 0.02,
+    status: "closed",
+    status_id: "st-closed",
+    is_flagged: false,
+    flag_reasons: [],
+    void_reason: null,
+    resolution_note: null,
+    time_in: null,
+    time_out: null,
+    sites: [],
+    flag_history: [],
+    requests: [],
+    ...p,
+  }
+}
+
+describe("toStaffSession", () => {
+  it("writes the date and times like get_my_students (Manila, zero-padded)", () => {
+    const s = toStaffSession(detail())
+    expect([s.id, s.date, s.timeIn, s.timeOut]).toEqual(["sess-1", "Dec 11, 2026", "01:53 AM", "01:54 AM"])
+  })
+
+  it("pads one-digit days, and reads noon and midnight like to_char HH12", () => {
+    expect(
+      toStaffSession(detail({ started_at: "2026-12-01T01:05:00Z", ended_at: "2026-12-01T04:20:00Z" }))
+    ).toMatchObject({ date: "Dec 01, 2026", timeIn: "09:05 AM", timeOut: "12:20 PM" })
+    expect(toStaffSession(detail({ started_at: "2026-12-10T16:05:00Z", ended_at: null }))).toMatchObject({
+      date: "Dec 11, 2026",
+      timeIn: "12:05 AM",
+      timeOut: null,
+    })
+  })
+
+  it("keeps hours as the raw number, like the facilitator's table", () => {
+    expect(toStaffSession(detail({ hours: 0 })).hours).toBe(0)
+    expect(toStaffSession(detail({ hours: 3.45 })).hours).toBe(3.45)
+    expect(toStaffSession(detail({ hours: null, ended_at: null, status: "voided" })).hours).toBeNull()
+  })
+
+  it("passes the status, flags and staff details through", () => {
+    const flag: FlagReason = { code: "offsite_time_out", message: "Timed out 900 m from the site", at: "2026-12-10T04:20:00Z" }
+    const timeIn = ev({})
+    const s = toStaffSession(
+      detail({
+        status: "voided",
+        status_id: "st-voided",
+        is_flagged: true,
+        flag_reasons: [flag],
+        void_reason: "No time-out before the cutoff",
+        resolution_note: "note",
+        time_in: timeIn,
+      })
+    )
+    expect(s).toMatchObject({
+      status: "voided",
+      statusId: "st-voided",
+      isFlagged: true,
+      flagReasons: [flag],
+      voidReason: "No time-out before the cutoff",
+      resolutionNote: "note",
+      timeInDetail: timeIn,
+      timeOutDetail: null,
+    })
+  })
+
+  it("defaults missing lists to empty", () => {
+    const s = toStaffSession(
+      detail({ flag_reasons: null as never, sites: null as never, flag_history: null as never, requests: null as never })
+    )
+    expect([s.flagReasons, s.sites, s.flagHistory, s.requests]).toEqual([[], [], [], []])
   })
 })

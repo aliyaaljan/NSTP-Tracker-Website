@@ -6,6 +6,7 @@
 //   2 counts    medium   a bit wider
 //   3–4 counts  full     wide enough for all four
 // Only the right column (the Daily Time Record) grows; the left keeps its width.
+// The admin's "View sessions" pop-up uses the same right-column widths as its own width.
 // Worked out from all the student's sessions, not the "Flagged only" view, so
 // toggling that doesn't resize the pop-up. Client-safe.
 

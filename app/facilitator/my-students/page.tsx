@@ -23,7 +23,6 @@ import {
   IconPaperclip,
   IconDownload,
   IconPlus,
-  IconFlag,
   IconListDetails,
 } from "@tabler/icons-react"
 import { FaRegQuestionCircle } from "react-icons/fa"
@@ -62,7 +61,7 @@ import { clearSessionFlags } from "@/lib/facilitator/flag-actions"
 import { flagExplanationSummary } from "@/lib/admin/student-request-plan"
 import type { StaffSession } from "@/lib/attendance/staff-session"
 import StaffSessionDetails from "@/components/shared/attendance/StaffSessionDetails"
-import SessionRow from "@/components/facilitator/SessionRow"
+import DailyTimeRecord from "@/components/shared/attendance/DailyTimeRecord"
 import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import { DTR_WIDTHS, dtrSize } from "@/lib/attendance/dtr-layout"
 import { manilaHm, manilaToday, manilaTodayKey, manilaYmd } from "@/lib/time/manila"
@@ -451,44 +450,6 @@ const myStudentsStyles = `
   .ms-modal-flex { display: flex; }
   .ms-modal-left { flex: 1; min-width: 0; padding: 22px; display: flex; flex-direction: column; gap: 14px; }
   .ms-modal-right { width: 430px; flex-shrink: 0; border-left: 1px solid var(--border); padding: 22px; display: flex; flex-direction: column; gap: 10px; }
-  .ms-modal-right-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
-  .ms-session-table-wrapper {overflow: auto; max-height:500px; scrollbar-width: thin; }
-  .ms-session-table { width: 100%; border-collapse: collapse; table-layout: fixed;}
-  .ms-session-table th:nth-child(1) { width: 22%; }
-  .ms-session-table th:nth-child(2) { width: 18%; }
-  .ms-session-table th:nth-child(3) { width: 18%; }
-  .ms-session-table th:nth-child(4) { width: 12%; }
-  .ms-session-table th:nth-child(5) { width: 30%; }
-  /* Widened pop-up (dtr-layout.ts): the first four columns get fixed widths
-     that fit a date, a time and hours, so only Status takes the extra room. */
-  .ms-session-table-wide th:nth-child(1) { width: 100px; }
-  .ms-session-table-wide th:nth-child(2) { width: 81px; }
-  .ms-session-table-wide th:nth-child(3) { width: 81px; }
-  .ms-session-table-wide th:nth-child(4) { width: 52px; }
-  .ms-session-table-wide th:nth-child(5) { width: auto; }
-  .ms-session-table { width: 100%; border-collapse: collapse; }
-  .ms-session-table thead { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 0 8px 6px; border-bottom: 1px solid #F3F4F6; border-top: 1px solid #F3F4F6}
-  .ms-session-table th { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 6px 8px 6px; border-bottom: 1px solid #F3F4F6;}
-  .ms-session-table td { font-size: 12px; color: var(--text); padding: 8px; border-bottom: 1px solid #F3F4F6; }
-  .ms-session-table tbody tr:last-child td { border-bottom: none; }
-  .ms-session-table  tr:hover { background: #FAFAFA; }
-  .ms-session-row { cursor: pointer; }
-  .ms-session-row:focus-within { background: #FAFAFA; }
-  .ms-session-row-open {
-    background: none; border: none; padding: 0; margin: 0;
-    font: inherit; color: inherit; text-align: left; cursor: pointer;
-  }
-  .ms-session-row-open:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 4px; }
-  .ms-session-status-badge {
-    text-align: center;
-    display: inline-block;
-    padding: 3px 6px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 600;
-    min-width: 88px;
-    white-space: nowrap;
-  }
   .ms-session-add-btn {
     display: inline-flex;
     align-items: center;
@@ -508,7 +469,6 @@ const myStudentsStyles = `
   .ms-session-add-btn:hover {
     opacity: 0.9;
   }
-  .ms-session-empty { font-size: 12.5px; color: var(--muted); padding: 12px 0; }
   .ms-modal-header {
     background: var(--green);
     padding: 20px 22px;
@@ -654,8 +614,6 @@ function MyStudentsContent() {
     sessionId: string
     fromRequestId?: string
   } | null>(null)
-  // Daily Time Record: show only flagged sessions (reset per student).
-  const [dtrFlaggedOnly, setDtrFlaggedOnly] = useState(false)
 
   // ── Pending unified filter ─────────────────────────────────────────
   type PendingFilterField = "appeal_type_name" | "status" | "section_name"
@@ -1101,11 +1059,6 @@ function MyStudentsContent() {
     ? students.find((s) => s.enrollment_id === selectedStudentKey) ?? null
     : null
 
-  // A new student's Daily Time Record starts with every session shown.
-  useEffect(() => {
-    setDtrFlaggedOnly(false)
-  }, [selectedStudentKey])
-
   /** The student a session belongs to (the Edit / details pop-ups may be open without the student's). */
   function sessionOwner(sessionId: string): Student | null {
     return students.find((s) => s.sessions.some((x) => x.id === sessionId)) ?? null
@@ -1118,19 +1071,6 @@ function MyStudentsContent() {
     return owner?.sessions.find((x) => x.id === r.attendanceSessionId) ?? null
   }
 
-  // Daily Time Record rows: newest first (get_my_students returns oldest first),
-  // optionally only the sessions with active flags.
-  const flaggedSessionCount = selectedStudent
-    ? selectedStudent.sessions.filter((x) => x.isFlagged).length
-    : 0
-  // Off once no flag is left (e.g. the last one was just cleared), since the
-  // toggle hides then.
-  const dtrShowFlaggedOnly = dtrFlaggedOnly && flaggedSessionCount > 0
-  const dtrSessions = selectedStudent
-    ? [...selectedStudent.sessions]
-        .reverse()
-        .filter((x) => !dtrShowFlaggedOnly || x.isFlagged)
-    : []
   // The pop-up only widens when a row's colored ⚑ counts need the room.
   const dtrLayout = dtrSize(selectedStudent?.sessions ?? [])
 
@@ -3003,47 +2943,16 @@ function MyStudentsContent() {
           }
           rightContent={
             selectedStudent && (
-              <div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    marginBottom: 10,
-                  }}
-                >
-                  <div className="ms-modal-right-title">Daily Time Record</div>
-                  {flaggedSessionCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setDtrFlaggedOnly(!dtrShowFlaggedOnly)}
-                      aria-pressed={dtrShowFlaggedOnly}
-                      title="Show only sessions with active flags"
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 4,
-                        marginLeft: "auto",
-                        padding: "4px 11px",
-                        borderRadius: 999,
-                        border: `1.5px solid ${dtrShowFlaggedOnly ? FLAG_TONES.flagged.border : "#E5E7EB"}`,
-                        background: dtrShowFlaggedOnly ? FLAG_TONES.flagged.bg : "#FFFFFF",
-                        color: dtrShowFlaggedOnly ? FLAG_TONES.flagged.text : "#374151",
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        fontFamily: "var(--font)",
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      <IconFlag size={13} stroke={2.2} aria-hidden="true" />
-                      Flagged only ({flaggedSessionCount})
-                    </button>
-                  )}
+              <DailyTimeRecord
+                // A new student's record starts with every session shown.
+                key={selectedStudent.enrollment_id}
+                sessions={selectedStudent.sessions}
+                onOpenDetails={(sessionId) =>
+                  openSessionDetails(selectedStudent.enrollment_id, sessionId)
+                }
+                actions={
                   <button
                     className="ms-session-add-btn"
-                    style={flaggedSessionCount > 0 ? { marginLeft: 0 } : undefined}
                     onClick={async () => {
                       setNewSessionDate("")
                       setNewSessionTimeIn("")
@@ -3062,47 +2971,8 @@ function MyStudentsContent() {
                     <IconPlus size={14} stroke={1.75} />
                     Add Session
                   </button>
-                </div>
-
-                {selectedStudent.sessions.length === 0 ? (
-                  <div className="ms-session-empty">
-                    No sessions logged yet.
-                  </div>
-                ) : dtrSessions.length === 0 ? (
-                  <div className="ms-session-empty">No flagged sessions.</div>
-                ) : (
-                  <div className="ms-session-table-wrapper">
-                    <table
-                      className={
-                        dtrLayout === "compact"
-                          ? "ms-session-table"
-                          : "ms-session-table ms-session-table-wide"
-                      }
-                    >
-                      <thead>
-                        <tr>
-                          <th>Date</th>
-                          <th>Time In</th>
-                          <th>Time Out</th>
-                          <th>Hours</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {dtrSessions.map((sess) => (
-                          <SessionRow
-                            key={sess.id}
-                            session={sess}
-                            onOpenDetails={() =>
-                              openSessionDetails(selectedStudent.enrollment_id, sess.id)
-                            }
-                          />
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
+                }
+              />
             )
           }
         />

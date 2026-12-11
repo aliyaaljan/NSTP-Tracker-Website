@@ -1,5 +1,6 @@
 // Staff (facilitator / admin) view of one attendance session (Concern 1, Step 9):
-// the session row get_my_students returns, the map pins built from it (the
+// the session row get_my_students returns (or that toStaffSession builds from
+// attendance_session_details, for admins), the map pins built from it (the
 // student's IN / OUT plus the scanner's phone for QR scans) and how close pins
 // lean apart. Pure and client-safe: type-only imports (session-detail.ts is
 // server-only; `import type` is erased at build).
@@ -8,6 +9,7 @@ import type { FlagReason } from "@/lib/attendance/flag-reasons"
 import type {
   EventDetail,
   FlagClearance,
+  SessionDetail,
   SessionRequest,
   SessionSite,
 } from "@/lib/attendance/session-detail"
@@ -17,7 +19,7 @@ import {
   proximityLabel,
   staffDeviceLabel,
 } from "@/lib/attendance/session-format"
-import { manilaClock } from "@/lib/time/manila"
+import { manilaClock, manilaDate, manilaTime } from "@/lib/time/manila"
 
 /**
  * One session in get_my_students' `sessions` array (camelCase keys; the detail
@@ -42,6 +44,42 @@ export type StaffSession = {
   // Missing only while an older get_my_students is deployed; read with ?? [].
   flagHistory?: FlagClearance[]
   requests?: SessionRequest[]
+}
+
+/** "Dec 01, 2026": get_my_students' to_char(started_at, 'Mon DD, YYYY') in Manila. */
+function dtrDate(iso: string | null): string {
+  return manilaDate(iso, "en-US", { month: "short", day: "2-digit", year: "numeric" })
+}
+
+/** "01:53 AM": get_my_students' to_char(…, 'HH12:MI AM') in Manila; null when missing. */
+function dtrTime(iso: string | null): string | null {
+  return iso ? manilaTime(iso, "en-US", { hour: "2-digit", minute: "2-digit", hour12: true }) : null
+}
+
+/**
+ * One attendance_session_details element in the Daily Time Record shape, with
+ * the same date / time text and raw hours get_my_students gives the facilitator
+ * (admin "View sessions", Concern 1 Step 13). Staff data: never for students.
+ */
+export function toStaffSession(d: SessionDetail): StaffSession {
+  return {
+    id: d.session_id,
+    date: dtrDate(d.started_at),
+    timeIn: dtrTime(d.started_at),
+    timeOut: dtrTime(d.ended_at),
+    hours: d.hours,
+    statusId: d.status_id,
+    status: d.status,
+    isFlagged: d.is_flagged,
+    flagReasons: d.flag_reasons ?? [],
+    voidReason: d.void_reason,
+    resolutionNote: d.resolution_note,
+    timeInDetail: d.time_in,
+    timeOutDetail: d.time_out,
+    sites: d.sites ?? [],
+    flagHistory: d.flag_history ?? [],
+    requests: d.requests ?? [],
+  }
 }
 
 export type StaffPinKind = "in" | "out" | "scan"
