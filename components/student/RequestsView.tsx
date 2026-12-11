@@ -23,7 +23,14 @@ import {
 } from "@/lib/student/attendance-history-actions"
 import TimeCorrectionFields from "@/components/student/TimeCorrectionFields"
 import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
-import { explainPrompt, explainTitle } from "@/lib/student/flag-explain"
+import {
+  EXPLAIN_OUTCOME_LABELS,
+  explainLinkTarget,
+  explainOutcomes,
+  explainPrompt,
+  explainTitle,
+  sessionExplainSummary,
+} from "@/lib/student/flag-explain"
 import {
   EMPTY_TIME_CORRECTION,
   buildStructuredCorrection,
@@ -134,6 +141,9 @@ interface RequestItem {
   attendanceSessionId?: string | null
   requestedTimeIn?: string | null
   requestedTimeOut?: string | null
+  // Flag explanations: the flag codes it explains; null = every flag (older requests)
+  flagCodes?: string[] | null
+  statusCode?: string // appeal_status code (pending, under_review, approved, …)
   leaderRoleExpiresAt?: string | null
 }
 
@@ -235,6 +245,47 @@ function StatusBadge({ status }: { status: RequestItem["status"] }) {
   )
 }
 
+const OUTCOME_COLORS = {
+  waiting: "#8B5E1A",
+  still_flagged: "#7B1113",
+  kept: "#6B7280",
+  cleared: "#2D5C3A",
+} as const
+
+/**
+ * "Explains:" on a flag explanation that can no longer be edited (Step 11b):
+ * each flag it explained and what became of it. Older requests, sent before
+ * students picked flags, explain every flag on the session.
+ */
+function ExplainsList({ request, session }: { request: RequestItem; session: RequestSessionOption }) {
+  if (!request.attendanceSessionId || request.requestedTimeIn || request.requestedTimeOut) return null
+  const outcomes = explainOutcomes(
+    request.flagCodes,
+    request.statusCode ?? "",
+    [...new Set(session.flags.map((f) => f.code))]
+  )
+  return (
+    <div style={{ width: "100%", minWidth: 0 }}>
+      <span style={{ fontWeight: 700 }}>Explains:</span>{" "}
+      {outcomes === null ? (
+        "all flags on this session"
+      ) : (
+        <ul style={{ listStyle: "none", margin: "4px 0 0", padding: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+          {outcomes.map((o) => (
+            <li key={o.code} style={{ wordBreak: "break-word" }}>
+              <span style={{ fontWeight: 600 }}>{o.label}</span>
+              {" · "}
+              <span style={{ fontWeight: 700, color: OUTCOME_COLORS[o.outcome] }}>
+                {EXPLAIN_OUTCOME_LABELS[o.outcome]}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 // Deep links (Concern 1 Step 8b) read the URL with useSearchParams, which needs
 // a Suspense boundary for the build's static pass.
 //   ?scenario=flag&session=<id> — "Explain this flag": Send Request, pre-filled
@@ -321,6 +372,12 @@ function RequestsViewContent() {
   // The deep link (URL query) already handled, so a list refresh doesn't replay it.
   const handledLinkRef = useRef<string | null>(null)
   const requestsRef = useRef<RequestItem[]>([])
+  // The title last filled in from the ticked flags; while the title still equals
+  // it (the student hasn't edited it), ticking other flags updates it (Step 11b).
+  const formAutoTitleRef = useRef<string | null>(null)
+  const editAutoTitleRef = useRef<string | null>(null)
+  // The edit form's time-correction seed, to refresh it once the sessions load.
+  const editSeedRef = useRef<string>("")
 
   const isEditable = Boolean(
     selectedRequest &&
@@ -471,17 +528,30 @@ function RequestsViewContent() {
   }, [profile.enrollmentId, supabase])
 
   // Seed the edit modal's time-correction state once per open, inferring the
-  // scenario from the stored session/times. inferTimeCorrectionState doesn't need
-  // sessionOptions, so we key only on selectedRequest to avoid clobbering edits
-  // when the session list arrives.
+  // scenario from the stored session/times. Keyed on selectedRequest so the
+  // student's edits aren't clobbered when the session list refreshes.
   useEffect(() => {
     if (!selectedRequest) return
-    setEditTimeCorrection(
-      inferTimeCorrectionState(selectedRequest, sessionOptions)
-    )
+    const seed = inferTimeCorrectionState(selectedRequest, sessionOptions)
+    setEditTimeCorrection(seed)
+    editSeedRef.current = JSON.stringify(seed)
+    editAutoTitleRef.current = flagTitleFor(seed)
     setEditNewFiles([])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedRequest])
+
+  // A flag explanation's ticks depend on the session's current flags, which load
+  // after the modal opens: re-seed once they arrive, unless the student already
+  // changed something.
+  useEffect(() => {
+    if (!selectedRequest || sessionsLoading) return
+    const seed = inferTimeCorrectionState(selectedRequest, sessionOptions)
+    const before = editSeedRef.current // read now: the updater below may run later
+    setEditTimeCorrection((prev) => (JSON.stringify(prev) === before ? seed : prev))
+    editSeedRef.current = JSON.stringify(seed)
+    editAutoTitleRef.current = flagTitleFor(seed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionsLoading])
 
   const counts = {
     Approved: requests.filter(
@@ -1045,17 +1115,22 @@ function RequestsViewContent() {
     const scenario = searchParams.get("scenario")
     const sessionParam = searchParams.get("session")
     const requestParam = searchParams.get("request")
-    if (!requestParam && scenario !== "flag") {
-      handledLinkRef.current = null // the same link may be followed again later
-      return
-    }
-    if (handledLinkRef.current === deepLinkKey) return
-    handledLinkRef.current = deepLinkKey
+    if (!requestParam && scenario !== "flag") return
 
     // Native history API (Next syncs useSearchParams with it): no server
     // round-trip, so it can't be dropped like router.replace was while the
     // form's session-picker server action was still in flight.
     const clearUrl = () => window.history.replaceState(null, "", pathname)
+
+    // A server action started before the URL was cleared can put the handled
+    // link back in the URL when it finishes. Don't replay it (that reopened the
+    // form after "View request →"); just clear it again. The same link is only
+    // followed again on purpose from the Session details pop-up on this page.
+    if (handledLinkRef.current === deepLinkKey && !detailSession) {
+      clearUrl()
+      return
+    }
+    handledLinkRef.current = deepLinkKey
     setDetailSession(null) // a link followed from a Session details pop-up on this page
 
     if (requestParam) {
@@ -1084,36 +1159,49 @@ function RequestsViewContent() {
         console.error("[RequestsView] getMySessionsForRequest failed", err)
       }
 
-      // Already explained and waiting for review? Open that request, no duplicate.
-      const waiting = sessionParam
-        ? requestsRef.current.find(
-            (r) =>
-              r.attendanceSessionId === sessionParam &&
-              !r.requestedTimeIn &&
-              !r.requestedTimeOut &&
-              ["pending review", "under review"].includes(normalizeStatus(r.status))
+      // Where the link lands (Step 11b): the form ticking the linked flag (&flag=)
+      // or every flag still to explain; the waiting request when that flag (or
+      // every flag) was already sent; the reviewed request when all were kept.
+      const flagged = options.find((s) => s.sessionId === sessionParam && s.isFlagged)
+      const target = flagged
+        ? explainLinkTarget(
+            sessionExplainSummary(flagged.flags, flagged.requests ?? []),
+            searchParams.get("flag")
           )
-        : undefined
-      if (waiting) {
-        setShowModal(false)
-        openRequest(waiting)
-        addToast("You already sent an explanation for this session.", "success")
-        clearUrl()
-        return
+        : null
+
+      if (target?.kind === "request") {
+        const r = requestsRef.current.find((x) => x.id === target.appealId)
+        if (r) {
+          setShowModal(false)
+          openRequest(r)
+          addToast(
+            target.why === "pending"
+              ? "You already sent this explanation. It's waiting for review."
+              : "Your facilitator already reviewed this explanation.",
+            "success"
+          )
+          clearUrl()
+          return
+        }
       }
 
       const hourType = requestType.find((t) => t.code === HOUR_ADJUSTMENT_CODE)
       if (hourType) setFormTypeId(hourType.appeal_type_id)
       // A session with no flags now opens the scenario with nothing picked.
-      const flagged = options.find((s) => s.sessionId === sessionParam && s.isFlagged)
+      const codes = target?.kind === "form" ? target.codes : []
       setTimeCorrection({
         ...EMPTY_TIME_CORRECTION,
         scenario: "flag",
         sessionId: flagged?.sessionId ?? "",
+        flagCodes: codes,
       })
-      if (flagged) {
+      const ticked = flagged ? flagged.flags.filter((f) => codes.includes(f.code)) : []
+      if (flagged && ticked.length > 0) {
+        const auto = explainTitle(ticked, flagged.dateKey)
+        formAutoTitleRef.current = auto
         // keep a title restored from a draft
-        setFormTitle((prev) => (prev.trim() ? prev : explainTitle(flagged.flags, flagged.dateKey)))
+        setFormTitle((prev) => (prev.trim() ? prev : auto))
       }
       setSelectedRequest(null)
       setShowModal(true)
@@ -1147,27 +1235,55 @@ function RequestsViewContent() {
   const editIsTimeRequest = editSelectedTypeName === "Hour Adjustment"
   const editIsLeaderRoleTransfer = requestType.find((t) => t.appeal_type_id === editTypeId)?.code === LEADER_ROLE_TRANSFER_CODE
 
-  // Explaining a flag: the Details prompt asks about the picked session's flags.
+  // Explaining flags: the Details prompt asks about the ticked flags (one flag:
+  // its question; several: "Answer the question under each flag you ticked.").
   const isFlagExplanation = isTimeRequest && timeCorrection.scenario === "flag"
-  const formFlagSession = isFlagExplanation
-    ? sessionOptions.find((s) => s.sessionId === timeCorrection.sessionId)
-    : undefined
   const formBodyPlaceholder = isFlagExplanation
-    ? explainPrompt(formFlagSession?.flags.map((f) => f.code) ?? [])
+    ? explainPrompt(timeCorrection.flagCodes ?? [])
     : DEFAULT_BODY_PLACEHOLDER
+
+  // The title a flag explanation gets from its ticked flags ("Off-site time-in ·
+  // Dec 10", "2 flags · Jul 12"); null when nothing is ticked.
+  function flagTitleFor(tc: TimeCorrectionState): string | null {
+    if (tc.scenario !== "flag" || !tc.sessionId) return null
+    const s = sessionOptions.find((o) => o.sessionId === tc.sessionId)
+    const ticked = s ? s.flags.filter((f) => (tc.flagCodes ?? []).includes(f.code)) : []
+    return s && ticked.length > 0 ? explainTitle(ticked, s.dateKey) : null
+  }
+
+  // Fill the title from the ticks while it is empty or still the last filled-in one.
+  function autoTitle(
+    next: TimeCorrectionState,
+    title: string,
+    setTitle: (t: string) => void,
+    ref: React.MutableRefObject<string | null>
+  ) {
+    const auto = flagTitleFor(next)
+    if (auto && (!title.trim() || title === ref.current)) {
+      setTitle(auto)
+      ref.current = auto
+    }
+  }
 
   function handleTimeCorrectionChange(next: TimeCorrectionState) {
     setTimeCorrection(next)
-    // Picking a flagged session fills an empty title ("Off-site time-in · Dec 10").
-    if (
-      next.scenario === "flag" &&
-      next.sessionId &&
-      next.sessionId !== timeCorrection.sessionId &&
-      !formTitle.trim()
-    ) {
-      const s = sessionOptions.find((o) => o.sessionId === next.sessionId)
-      if (s?.isFlagged) setFormTitle(explainTitle(s.flags, s.dateKey))
+    autoTitle(next, formTitle, setFormTitle, formAutoTitleRef)
+  }
+
+  function handleEditTimeCorrectionChange(next: TimeCorrectionState) {
+    setEditTimeCorrection(next)
+    autoTitle(next, editTitle, setEditTitle, editAutoTitleRef)
+  }
+
+  // A flag's "View request →" inside a form: show that request instead.
+  function openRequestById(appealId: string) {
+    const r = requestsRef.current.find((x) => x.id === appealId)
+    if (!r) {
+      showError("That request couldn't be found.")
+      return
     }
+    setShowModal(false)
+    openRequest(r)
   }
 
   // The edit picker keeps the request's own session listed (e.g. after its flag
@@ -2567,6 +2683,7 @@ function RequestsViewContent() {
                   sessions={sessionOptions}
                   value={timeCorrection}
                   onChange={handleTimeCorrectionChange}
+                  onOpenRequest={openRequestById}
                   loading={sessionsLoading}
                   onHistoryLinkClick={() =>
                     saveRequestDraft({
@@ -3130,9 +3247,12 @@ function RequestsViewContent() {
                   <TimeCorrectionFields
                     sessions={sessionOptions}
                     value={editTimeCorrection}
-                    onChange={setEditTimeCorrection}
+                    onChange={handleEditTimeCorrectionChange}
                     loading={sessionsLoading}
                     keepSessionId={editKeepSessionId}
+                    editingRequestId={selectedRequest.id}
+                    onOpenRequest={openRequestById}
+                    showFlagChecklist={isEditable}
                   />
                 </div>
               )}
@@ -3183,6 +3303,9 @@ function RequestsViewContent() {
                     >
                       {detailLoading ? "Loading…" : "View session details →"}
                     </button>
+                  )}
+                  {!isEditable && selectedRequestSession && (
+                    <ExplainsList request={selectedRequest} session={selectedRequestSession} />
                   )}
                 </div>
               )}

@@ -30,7 +30,7 @@ import {
 } from "@/lib/attendance/session-format"
 import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
 import { FlagCount, FLAG_AMBER, uniqueFlags } from "@/components/shared/attendance/SessionFlags"
-import { explainHref, explainState, needsExplanation } from "@/lib/student/flag-explain"
+import { explainButtonLabel, explainHref, sessionExplainSummary } from "@/lib/student/flag-explain"
 
 // ?date= highlight (calendar "View sessions for this day" link)
 const HL_BG = "#FFF4D6"
@@ -51,9 +51,12 @@ function FlagMarker({ row, small = false }: { row: AttendanceHistoryRow; small?:
   )
 }
 
-/** Still waiting on the student: nothing sent, withdrawn, declined, or a newer flag since. */
-function canExplain(row: AttendanceHistoryRow): boolean {
-  return needsExplanation(explainState(row.flag_reasons, row.requests ?? []).state)
+/**
+ * How many of the session's flags still wait on the student (nothing sent,
+ * withdrawn, declined, or raised again since), per flag (Step 11b).
+ */
+function flagsToExplain(row: AttendanceHistoryRow): number {
+  return sessionExplainSummary(row.flag_reasons, row.requests ?? []).toExplain.length
 }
 
 const FONT = "'Montserrat', 'Fallback Montserrat'"
@@ -624,10 +627,10 @@ export default function AttendanceHistoryCard({
                     >
                       View details
                     </button>
-                    {canExplain(row) && (
+                    {flagsToExplain(row) > 0 && (
                       <Link
                         href={explainHref(row.session_id)}
-                        aria-label={`Explain the flag on the session on ${rowDate(row)}`}
+                        aria-label={`${explainButtonLabel(flagsToExplain(row))} on the session on ${rowDate(row)}`}
                         style={{
                           flex: "1 1 130px",
                           display: "inline-flex",
@@ -647,7 +650,7 @@ export default function AttendanceHistoryCard({
                         }}
                       >
                         <IconFlag size={13} stroke={2.2} aria-hidden="true" />
-                        Explain flag
+                        {explainButtonLabel(flagsToExplain(row))}
                       </Link>
                     )}
                   </div>
@@ -807,10 +810,10 @@ export default function AttendanceHistoryCard({
                       >
                         Details
                       </button>
-                      {canExplain(row) && (
+                      {flagsToExplain(row) > 0 && (
                         <Link
                           href={explainHref(row.session_id)}
-                          aria-label={`Explain the flag on the session on ${rowDate(row)}`}
+                          aria-label={`${explainButtonLabel(flagsToExplain(row))} on the session on ${rowDate(row)}`}
                           style={{
                             display: "block",
                             marginTop: 6,
@@ -822,7 +825,7 @@ export default function AttendanceHistoryCard({
                             textDecoration: "none",
                           }}
                         >
-                          Explain
+                          {explainButtonLabel(flagsToExplain(row))}
                         </Link>
                       )}
                     </td>

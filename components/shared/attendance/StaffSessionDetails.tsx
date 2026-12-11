@@ -304,7 +304,6 @@ function StaffFlags({
               style={{
                 background: "#fff",
                 border: "1px solid #E5E7EB",
-                borderLeft: `3px solid ${FLAG_AMBER.border}`,
                 borderRadius: 8,
                 padding: "8px 10px",
                 fontSize: 12,

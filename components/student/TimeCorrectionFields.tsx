@@ -8,7 +8,6 @@ import {
   IconRotateClockwise2,
   IconFlag,
   IconArrowRight,
-  IconInfoCircle,
 } from "@tabler/icons-react"
 import type { RequestSessionOption } from "@/lib/student/attendance-history-actions"
 import {
@@ -17,9 +16,13 @@ import {
   type TimeCorrectionState,
   type TimeScenario,
 } from "@/lib/student/time-correction"
-import { studentFlagFootnote } from "@/lib/attendance/flag-reasons"
+import {
+  defaultExplainCodes,
+  explainPickerLabel,
+  sessionExplainSummary,
+} from "@/lib/student/flag-explain"
 import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
-import { uniqueFlags } from "@/components/shared/attendance/SessionFlags"
+import FlagExplainChecklist from "@/components/student/FlagExplainChecklist"
 
 const P = {
   green: "#1A3C2D",
@@ -98,6 +101,9 @@ export default function TimeCorrectionFields({
   loading = false,
   onHistoryLinkClick,
   keepSessionId = null,
+  editingRequestId = null,
+  onOpenRequest,
+  showFlagChecklist = true,
 }: {
   sessions: RequestSessionOption[]
   value: TimeCorrectionState
@@ -110,6 +116,12 @@ export default function TimeCorrectionFields({
   onHistoryLinkClick?: () => void
   /** A saved request's own session: always listed, even if it no longer matches. */
   keepSessionId?: string | null
+  /** The request being edited: its own flags aren't shown as already sent. */
+  editingRequestId?: string | null
+  /** Opens one of the student's requests (a flag's "View request →"). */
+  onOpenRequest?: (appealId: string) => void
+  /** Off for a request that can no longer be edited (its view lists the flags instead). */
+  showFlagChecklist?: boolean
 }) {
   const groupName = useId()
   const set = (patch: Partial<TimeCorrectionState>) =>
@@ -118,7 +130,14 @@ export default function TimeCorrectionFields({
   const needsSession = value.scenario && value.scenario !== "missing"
   const pickable = sessionsForScenario(value.scenario, sessions, { keepSessionId })
   const selected = sessions.find((s) => s.sessionId === value.sessionId)
-  const selectedFlags = selected ? uniqueFlags(selected.flags) : []
+  const summaryOf = (s: RequestSessionOption) =>
+    sessionExplainSummary(s.flags, s.requests ?? [], { excludeAppealId: editingRequestId })
+  // The picker's note per session: "· 2 flags to explain" (flag) or "· flagged" (others).
+  const optionNote = (s: RequestSessionOption) => {
+    if (value.scenario !== "flag") return s.isFlagged ? " · flagged" : ""
+    const note = explainPickerLabel(summaryOf(s))
+    return note ? ` · ${note}` : ""
+  }
   // The flag scenario's "View history" link opens History on flagged sessions only.
   const historyHref =
     value.scenario === "flag" ? `${ATTENDANCE_HISTORY_HREF}?flagged=1` : ATTENDANCE_HISTORY_HREF
@@ -191,7 +210,7 @@ export default function TimeCorrectionFields({
                 name={groupName}
                 checked={isSelected}
                 onChange={() =>
-                  set({ scenario: s, sessionId: "", date: "", timeIn: "", timeOut: "" })
+                  set({ scenario: s, sessionId: "", date: "", timeIn: "", timeOut: "", flagCodes: [] })
                 }
                 style={{ accentColor: P.green, width: 15, height: 15, margin: "3px 0 0" }}
               />
@@ -232,6 +251,9 @@ export default function TimeCorrectionFields({
                 // pre-fill the requested times from the existing session
                 timeIn: sess?.timeIn ?? "",
                 timeOut: sess?.timeOut ?? "",
+                // explaining flags: tick every flag that still needs explaining
+                flagCodes:
+                  value.scenario === "flag" && sess ? defaultExplainCodes(summaryOf(sess)) : [],
               })
             }}
             style={inputStyle}
@@ -247,7 +269,7 @@ export default function TimeCorrectionFields({
               <option key={s.sessionId} value={s.sessionId}>
                 {s.dateLabel} · {s.timeInLabel}
                 {s.timeOut ? `–${s.timeOutLabel}` : ""} · {s.statusLabel || s.statusCode}
-                {s.isFlagged ? " · flagged" : ""}
+                {optionNote(s)}
               </option>
             ))}
           </select>
@@ -348,38 +370,15 @@ export default function TimeCorrectionFields({
         </div>
       )}
 
-      {/* The picked session's flags (student wording) + whether it counts */}
-      {value.scenario === "flag" && selected && (
-        <div
-          style={{
-            display: "flex",
-            gap: 8,
-            padding: "10px 12px",
-            borderRadius: 8,
-            background: selectedFlags.length > 0 ? "#FFF4D6" : "#F3F4F6",
-            border: `1px solid ${selectedFlags.length > 0 ? "#D4A840" : P.border}`,
-          }}
-        >
-          {selectedFlags.length > 0 ? (
-            <IconFlag size={16} stroke={2} color={P.gold} style={{ flexShrink: 0, marginTop: 1 }} />
-          ) : (
-            <IconInfoCircle size={16} stroke={2} color={P.muted} style={{ flexShrink: 0, marginTop: 1 }} />
-          )}
-          <div style={{ minWidth: 0, fontSize: 12, color: "#8B5E1A", lineHeight: 1.5 }}>
-            {selectedFlags.length > 0 ? (
-              <>
-                {selectedFlags.map((f, i) => (
-                  <div key={`${f.code}-${i}`} style={{ marginBottom: 6, wordBreak: "break-word" }}>
-                    <span style={{ fontWeight: 700 }}>{f.label}.</span> {f.message}
-                  </div>
-                ))}
-                <div style={{ opacity: 0.9 }}>{studentFlagFootnote(selected.statusCode)}</div>
-              </>
-            ) : (
-              <span style={{ color: P.muted }}>This session has no flags now.</span>
-            )}
-          </div>
-        </div>
+      {/* Pick which of the session's flags to explain; sent ones are locked (Step 11b) */}
+      {value.scenario === "flag" && selected && showFlagChecklist && (
+        <FlagExplainChecklist
+          session={selected}
+          ticked={value.flagCodes ?? []}
+          onChange={(flagCodes) => set({ flagCodes })}
+          excludeAppealId={editingRequestId}
+          onOpenRequest={onOpenRequest}
+        />
       )}
     </div>
   )

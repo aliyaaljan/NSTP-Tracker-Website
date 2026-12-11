@@ -3,12 +3,15 @@
 // shared field component can import the types + pure builders.
 
 import type { RequestSessionOption } from "@/lib/student/attendance-history-actions"
+import { NO_FLAGS_TO_EXPLAIN, needsExplanation, sessionExplainSummary } from "@/lib/student/flag-explain"
 
 // Structured payload written onto the appeal (consumed by the server actions).
 export type StructuredCorrection = {
   attendanceSessionId?: string | null
   requestedTimeIn?: string | null
   requestedTimeOut?: string | null
+  // Flag explanations only: the flag codes the student ticked (Step 11b).
+  flagCodes?: string[] | null
 }
 
 export type TimeScenario = "" | "wrong_time" | "missing" | "restore" | "flag"
@@ -19,6 +22,7 @@ export type TimeCorrectionState = {
   date: string // YYYY-MM-DD — only used for the missing-session case
   timeIn: string // HH:MM (24h)
   timeOut: string // HH:MM (24h)
+  flagCodes: string[] // flag scenario: the flag codes ticked to explain
 }
 
 export const EMPTY_TIME_CORRECTION: TimeCorrectionState = {
@@ -27,6 +31,7 @@ export const EMPTY_TIME_CORRECTION: TimeCorrectionState = {
   date: "",
   timeIn: "",
   timeOut: "",
+  flagCodes: [],
 }
 
 export const SCENARIO_LABELS: Record<Exclude<TimeScenario, "">, string> = {
@@ -86,16 +91,26 @@ function matchesScenario(scenario: TimeScenario, s: RequestSessionOption): boole
   }
 }
 
+/** The distinct flag codes on a session, in its order. */
+export function activeFlagCodes(s: Pick<RequestSessionOption, "flags">): string[] {
+  return [...new Set(s.flags.map((f) => f.code))]
+}
+
 // Which sessions are selectable for a given scenario. keepSessionId (a saved
 // request's own session) always stays, e.g. after its flag was cleared, so the
-// edit form doesn't show a blank picker.
+// edit form doesn't show a blank picker. For a flag, sessions with something
+// still to explain come first (newest first within each group, like the list).
 export function sessionsForScenario(
   scenario: TimeScenario,
   sessions: RequestSessionOption[],
   opts: { keepSessionId?: string | null } = {}
 ): RequestSessionOption[] {
   const keep = opts.keepSessionId || null
-  return sessions.filter((s) => s.sessionId === keep || matchesScenario(scenario, s))
+  const list = sessions.filter((s) => s.sessionId === keep || matchesScenario(scenario, s))
+  if (scenario !== "flag") return list
+  const toExplain = (s: RequestSessionOption) =>
+    needsExplanation(sessionExplainSummary(s.flags, s.requests ?? []))
+  return [...list.filter(toExplain), ...list.filter((s) => !toExplain(s))]
 }
 
 export function buildStructuredCorrection(
@@ -157,12 +172,20 @@ export function buildStructuredCorrection(
     }
     case "flag": {
       if (!sess) return { ok: false, error: "Select the flagged session." }
+      const active = activeFlagCodes(sess)
+      if (active.length === 0) {
+        return { ok: false, error: "This session has no flags left to explain." }
+      }
+      const ticked = new Set(tc.flagCodes ?? [])
+      const flagCodes = active.filter((c) => ticked.has(c))
+      if (flagCodes.length === 0) return { ok: false, error: NO_FLAGS_TO_EXPLAIN }
       return {
         ok: true,
         value: {
           attendanceSessionId: sess.sessionId,
           requestedTimeIn: null,
           requestedTimeOut: null,
+          flagCodes,
         },
       }
     }
@@ -174,14 +197,17 @@ export function buildStructuredCorrection(
 // Reverse of buildStructuredCorrection: reconstruct the editable form state from a
 // stored request. The DB keeps only session id + requested times (no scenario),
 // so the scenario is inferred from which of those are present — the exact inverse
-// of the mapping the builder produces above.
+// of the mapping the builder produces above. A flag explanation's ticks are its
+// flag_codes (none stored = every flag on the session), limited to the flags still
+// on the session once the sessions have loaded.
 export function inferTimeCorrectionState(
   req: {
     attendanceSessionId?: string | null
     requestedTimeIn?: string | null
     requestedTimeOut?: string | null
+    flagCodes?: string[] | null
   },
-  _sessions: RequestSessionOption[]
+  sessions: RequestSessionOption[]
 ): TimeCorrectionState {
   const { attendanceSessionId, requestedTimeIn, requestedTimeOut } = req
 
@@ -193,6 +219,7 @@ export function inferTimeCorrectionState(
       date: manilaYmd(requestedTimeIn),
       timeIn: manilaHm(requestedTimeIn),
       timeOut: manilaHm(requestedTimeOut),
+      flagCodes: [],
     }
   }
 
@@ -205,6 +232,7 @@ export function inferTimeCorrectionState(
         date: "",
         timeIn: manilaHm(requestedTimeIn),
         timeOut: manilaHm(requestedTimeOut),
+        flagCodes: [],
       }
     }
     // Restore: only a requested time-out (the voided session's time-in stands).
@@ -215,15 +243,20 @@ export function inferTimeCorrectionState(
         date: "",
         timeIn: "",
         timeOut: manilaHm(requestedTimeOut),
+        flagCodes: [],
       }
     }
-    // Off-site flag: a linked session with no requested time change.
+    // Flag explanation: a linked session with no requested time change.
+    const sess = sessions.find((s) => s.sessionId === attendanceSessionId)
+    const active = sess ? activeFlagCodes(sess) : null
+    const sent = req.flagCodes ?? active ?? []
     return {
       scenario: "flag",
       sessionId: attendanceSessionId,
       date: "",
       timeIn: "",
       timeOut: "",
+      flagCodes: active ? active.filter((c) => sent.includes(c)) : [...sent],
     }
   }
 

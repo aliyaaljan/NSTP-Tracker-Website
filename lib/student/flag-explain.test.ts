@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest"
 import {
+  checkExplainCodes,
+  defaultExplainCodes,
   explainHref,
+  explainLinkTarget,
+  explainOutcomes,
+  explainPickerLabel,
   explainPrompt,
-  explainState,
   explainTitle,
+  flagQuestion,
   needsExplanation,
   requestHref,
+  sessionExplainSummary,
   type ExplainRequest,
 } from "@/lib/student/flag-explain"
 
@@ -21,76 +27,88 @@ function req(over: Partial<ExplainRequest> = {}): ExplainRequest {
     created_at: "2026-12-10T05:00:00Z",
     resolved_at: null,
     resolution_note: null,
+    flag_codes: null,
     ...over,
   }
 }
 
-describe("explainState", () => {
-  it("is none when the session has no active flags", () => {
-    expect(explainState([], [req()])).toEqual({ state: "none", request: null })
+/** The status of one code in a session's summary. */
+function statusOf(flags: { code: string; at: string }[], requests: ExplainRequest[], code: string) {
+  return sessionExplainSummary(flags, requests).flags.find((f) => f.code === code)
+}
+
+describe("sessionExplainSummary — one flag", () => {
+  it("is empty when the session has no active flags", () => {
+    expect(sessionExplainSummary([], [req()])).toEqual({
+      flags: [],
+      toExplain: [],
+      pending: [],
+      kept: [],
+    })
   })
 
-  it("is explain when flagged and nothing was sent", () => {
-    expect(explainState([flag("offsite_time_in")], [])).toEqual({
-      state: "explain",
+  it("asks to explain when nothing was sent", () => {
+    expect(statusOf([flag("offsite_time_in")], [], "offsite_time_in")).toEqual({
+      code: "offsite_time_in",
+      label: "Off-site time-in",
+      status: "explain",
       request: null,
     })
   })
 
   it("is pending while an explanation waits for review", () => {
     const r = req()
-    expect(explainState([flag("offsite_time_in")], [r])).toEqual({ state: "pending", request: r })
+    expect(statusOf([flag("offsite_time_in")], [r], "offsite_time_in")).toMatchObject({
+      status: "pending",
+      request: r,
+    })
   })
 
   it("is pending while an explanation is under review", () => {
     const r = req({ status: "under_review" })
-    expect(explainState([flag("offsite_time_in")], [r]).state).toBe("pending")
+    expect(statusOf([flag("offsite_time_in")], [r], "offsite_time_in")?.status).toBe("pending")
   })
 
   it("ignores requests that ask for new times", () => {
     const r = req({ has_requested_times: true })
-    expect(explainState([flag("offsite_time_in")], [r])).toEqual({
-      state: "explain",
+    expect(statusOf([flag("offsite_time_in")], [r], "offsite_time_in")).toMatchObject({
+      status: "explain",
       request: null,
     })
   })
 
   it("is declined when the latest explanation was rejected", () => {
-    const r = req({
-      status: "rejected",
-      resolved_at: "2026-12-10T06:00:00Z",
-      resolution_note: "Please attach a photo.",
-    })
-    expect(explainState([flag("offsite_time_in")], [r])).toEqual({ state: "declined", request: r })
-  })
-
-  it("is approved_kept when approved but the flags were kept", () => {
-    const r = req({ status: "approved", resolved_at: "2026-12-10T06:00:00Z" })
-    expect(explainState([flag("offsite_time_in")], [r])).toEqual({
-      state: "approved_kept",
+    const r = req({ status: "rejected", resolved_at: "2026-12-10T06:00:00Z", resolution_note: "Attach a photo." })
+    expect(statusOf([flag("offsite_time_in")], [r], "offsite_time_in")).toMatchObject({
+      status: "declined",
       request: r,
     })
   })
 
-  it("asks again when a newer flag came after the decision", () => {
-    const r = req({ status: "rejected", created_at: "2026-12-10T05:00:00Z" })
-    const flags = [flag("offsite_time_in"), flag("offsite_time_out", "2026-12-10T09:00:00Z")]
-    expect(explainState(flags, [r])).toEqual({ state: "explain", request: null })
+  it("is approved_kept when approved but the flag was kept", () => {
+    const r = req({ status: "approved", resolved_at: "2026-12-10T06:00:00Z" })
+    expect(statusOf([flag("offsite_time_in")], [r], "offsite_time_in")).toMatchObject({
+      status: "approved_kept",
+      request: r,
+    })
   })
 
-  it("is explain again after the student withdrew their explanation", () => {
+  it("asks again when the flag was raised after the decision", () => {
+    const r = req({ status: "rejected", created_at: "2026-12-10T05:00:00Z" })
+    const flags = [flag("offsite_time_out", "2026-12-10T09:00:00Z")]
+    expect(statusOf(flags, [r], "offsite_time_out")).toMatchObject({ status: "explain", request: null })
+  })
+
+  it("asks again after the student withdrew their explanation", () => {
     const r = req({ status: "canceled" })
-    expect(explainState([flag("offsite_time_in")], [r])).toEqual({
-      state: "explain",
-      request: null,
-    })
+    expect(statusOf([flag("offsite_time_in")], [r], "offsite_time_in")?.status).toBe("explain")
   })
 
   it("prefers an open explanation over an older decided one", () => {
     const old = req({ appeal_id: "old", status: "rejected", created_at: "2026-12-10T05:00:00Z" })
     const open = req({ appeal_id: "new", status: "pending", created_at: "2026-12-10T07:00:00Z" })
-    expect(explainState([flag("offsite_time_in")], [old, open])).toEqual({
-      state: "pending",
+    expect(statusOf([flag("offsite_time_in")], [old, open], "offsite_time_in")).toMatchObject({
+      status: "pending",
       request: open,
     })
   })
@@ -98,20 +116,250 @@ describe("explainState", () => {
   it("uses the latest decided explanation", () => {
     const rejected = req({ appeal_id: "r", status: "rejected", created_at: "2026-12-10T05:00:00Z" })
     const approved = req({ appeal_id: "a", status: "approved", created_at: "2026-12-10T07:00:00Z" })
-    expect(explainState([flag("offsite_time_in")], [approved, rejected])).toEqual({
-      state: "approved_kept",
+    expect(statusOf([flag("offsite_time_in")], [approved, rejected], "offsite_time_in")).toMatchObject({
+      status: "approved_kept",
       request: approved,
     })
   })
 })
 
+describe("sessionExplainSummary — several flags", () => {
+  const flags = [flag("offsite_time_in"), flag("device_changed"), flag("scan_distance")]
+
+  it("gives each flag code its own status", () => {
+    const pending = req({ appeal_id: "p", flag_codes: ["offsite_time_in"] })
+    const kept = req({ appeal_id: "k", status: "approved", flag_codes: ["scan_distance"] })
+    const s = sessionExplainSummary(flags, [pending, kept])
+    expect(s.flags.map((f) => [f.code, f.status])).toEqual([
+      ["offsite_time_in", "pending"],
+      ["device_changed", "explain"],
+      ["scan_distance", "approved_kept"],
+    ])
+    expect(s.toExplain).toEqual(["device_changed"])
+    expect(s.pending).toEqual(["offsite_time_in"])
+    expect(s.kept).toEqual(["scan_distance"])
+  })
+
+  it("counts a declined flag as still to explain", () => {
+    const declined = req({ status: "rejected", flag_codes: ["device_changed"] })
+    expect(sessionExplainSummary(flags, [declined]).toExplain).toEqual([
+      "offsite_time_in",
+      "device_changed",
+      "scan_distance",
+    ])
+  })
+
+  it("treats a request with no flag list as explaining every flag", () => {
+    const s = sessionExplainSummary(flags, [req({ flag_codes: null })])
+    expect(s.pending).toEqual(["offsite_time_in", "device_changed", "scan_distance"])
+    expect(s.toExplain).toEqual([])
+  })
+
+  it("lists a code once and dates it by its newest flag", () => {
+    const r = req({ status: "rejected", created_at: "2026-12-10T06:00:00Z", flag_codes: ["shared_device"] })
+    const twice = [flag("shared_device", "2026-12-10T05:00:00Z"), flag("shared_device", "2026-12-10T08:00:00Z")]
+    const s = sessionExplainSummary(twice, [r])
+    expect(s.flags).toHaveLength(1)
+    expect(s.flags[0]).toMatchObject({ status: "explain", request: null })
+  })
+
+  it("can leave out the request being edited, so its own flags aren't locked", () => {
+    const own = req({ appeal_id: "own", flag_codes: ["offsite_time_in"] })
+    const s = sessionExplainSummary(flags, [own], { excludeAppealId: "own" })
+    expect(s.pending).toEqual([])
+    expect(s.toExplain).toEqual(["offsite_time_in", "device_changed", "scan_distance"])
+  })
+})
+
 describe("needsExplanation", () => {
-  it("is true only when the student still has to explain", () => {
-    expect(needsExplanation("explain")).toBe(true)
-    expect(needsExplanation("declined")).toBe(true)
-    expect(needsExplanation("pending")).toBe(false)
-    expect(needsExplanation("approved_kept")).toBe(false)
-    expect(needsExplanation("none")).toBe(false)
+  it("is true only when a flag still needs the student's explanation", () => {
+    const flags = [flag("offsite_time_in"), flag("device_changed")]
+    expect(needsExplanation(sessionExplainSummary(flags, []))).toBe(true)
+    expect(needsExplanation(sessionExplainSummary(flags, [req()]))).toBe(false)
+    expect(
+      needsExplanation(sessionExplainSummary(flags, [req({ status: "approved" })]))
+    ).toBe(false)
+    expect(needsExplanation(sessionExplainSummary([], []))).toBe(false)
+  })
+})
+
+describe("defaultExplainCodes", () => {
+  const flags = [flag("offsite_time_in"), flag("device_changed"), flag("scan_distance")]
+  const summary = sessionExplainSummary(flags, [req({ flag_codes: ["scan_distance"] })])
+
+  it("ticks every flag that still needs explaining", () => {
+    expect(defaultExplainCodes(summary)).toEqual(["offsite_time_in", "device_changed"])
+  })
+
+  it("ticks only the linked flag when it can be explained", () => {
+    expect(defaultExplainCodes(summary, "device_changed")).toEqual(["device_changed"])
+  })
+
+  it("ignores a linked flag that is already sent or unknown", () => {
+    expect(defaultExplainCodes(summary, "scan_distance")).toEqual(["offsite_time_in", "device_changed"])
+    expect(defaultExplainCodes(summary, "nope")).toEqual(["offsite_time_in", "device_changed"])
+  })
+})
+
+describe("explainPickerLabel", () => {
+  it("says how many flags are left to explain", () => {
+    expect(explainPickerLabel(sessionExplainSummary([flag("offsite_time_in")], []))).toBe("1 flag to explain")
+    expect(
+      explainPickerLabel(sessionExplainSummary([flag("offsite_time_in"), flag("device_changed")], []))
+    ).toBe("2 flags to explain")
+  })
+
+  it("says the explanation is pending when everything was sent", () => {
+    expect(explainPickerLabel(sessionExplainSummary([flag("offsite_time_in")], [req()]))).toBe(
+      "explanation pending"
+    )
+  })
+
+  it("says reviewed when every flag was kept", () => {
+    expect(
+      explainPickerLabel(sessionExplainSummary([flag("offsite_time_in")], [req({ status: "approved" })]))
+    ).toBe("reviewed")
+  })
+
+  it("is empty with no active flags", () => {
+    expect(explainPickerLabel(sessionExplainSummary([], []))).toBe("")
+  })
+})
+
+describe("explainLinkTarget", () => {
+  const flags = [flag("offsite_time_in"), flag("device_changed")]
+
+  it("opens the form on every flag still to explain", () => {
+    expect(explainLinkTarget(sessionExplainSummary(flags, []), null)).toEqual({
+      kind: "form",
+      codes: ["offsite_time_in", "device_changed"],
+    })
+  })
+
+  it("opens the form on the linked flag", () => {
+    expect(explainLinkTarget(sessionExplainSummary(flags, []), "device_changed")).toEqual({
+      kind: "form",
+      codes: ["device_changed"],
+    })
+  })
+
+  it("opens the waiting request when the linked flag was already sent", () => {
+    const s = sessionExplainSummary(flags, [req({ appeal_id: "p", flag_codes: ["device_changed"] })])
+    expect(explainLinkTarget(s, "device_changed")).toEqual({ kind: "request", appealId: "p", why: "pending" })
+  })
+
+  it("opens the form on what's left when an unlinked session is partly sent", () => {
+    const s = sessionExplainSummary(flags, [req({ appeal_id: "p", flag_codes: ["device_changed"] })])
+    expect(explainLinkTarget(s, null)).toEqual({ kind: "form", codes: ["offsite_time_in"] })
+  })
+
+  it("opens the newest waiting request when every flag was sent", () => {
+    const older = req({ appeal_id: "old", created_at: "2026-12-10T05:00:00Z", flag_codes: ["offsite_time_in"] })
+    const newer = req({ appeal_id: "new", created_at: "2026-12-10T06:00:00Z", flag_codes: ["device_changed"] })
+    expect(explainLinkTarget(sessionExplainSummary(flags, [older, newer]), null)).toEqual({
+      kind: "request",
+      appealId: "new",
+      why: "pending",
+    })
+  })
+
+  it("opens the reviewed request when every flag was kept", () => {
+    const kept = req({ appeal_id: "k", status: "approved" })
+    expect(explainLinkTarget(sessionExplainSummary(flags, [kept]), null)).toEqual({
+      kind: "request",
+      appealId: "k",
+      why: "reviewed",
+    })
+  })
+
+  it("opens an empty form when the session has no flags now", () => {
+    expect(explainLinkTarget(sessionExplainSummary([], []), "device_changed")).toEqual({
+      kind: "form",
+      codes: [],
+    })
+  })
+})
+
+describe("explainOutcomes", () => {
+  const active = ["offsite_time_in", "device_changed"]
+
+  it("is null for a request sent before students could pick flags", () => {
+    expect(explainOutcomes(null, "pending", active)).toBeNull()
+    expect(explainOutcomes(undefined, "approved", active)).toBeNull()
+  })
+
+  it("shows waiting flags while the request is open", () => {
+    expect(explainOutcomes(["offsite_time_in"], "under_review", active)).toEqual([
+      { code: "offsite_time_in", label: "Off-site time-in", outcome: "waiting" },
+    ])
+  })
+
+  it("tells cleared flags from kept ones after approval", () => {
+    expect(explainOutcomes(["offsite_time_in", "scan_distance"], "approved", active)).toEqual([
+      { code: "offsite_time_in", label: "Off-site time-in", outcome: "kept" },
+      { code: "scan_distance", label: "QR generated far from scanner", outcome: "cleared" },
+    ])
+  })
+
+  it("shows still flagged after a decline or a withdrawal", () => {
+    expect(explainOutcomes(["device_changed"], "rejected", active)?.[0].outcome).toBe("still_flagged")
+    expect(explainOutcomes(["device_changed"], "canceled", active)?.[0].outcome).toBe("still_flagged")
+  })
+
+  it("shows cleared when a waiting flag was cleared directly", () => {
+    expect(explainOutcomes(["scan_distance"], "pending", active)?.[0].outcome).toBe("cleared")
+  })
+})
+
+describe("checkExplainCodes", () => {
+  const active = [flag("offsite_time_in"), flag("device_changed")]
+
+  it("accepts ticked flags that are on the session and not already sent", () => {
+    expect(checkExplainCodes([" device_changed ", "device_changed"], active, [])).toEqual({
+      ok: true,
+      codes: ["device_changed"],
+    })
+  })
+
+  it("needs at least one flag", () => {
+    expect(checkExplainCodes([], active, [])).toEqual({ ok: false, error: "Tick at least one flag to explain." })
+  })
+
+  it("rejects a list it can't read", () => {
+    expect(checkExplainCodes("device_changed", active, []).ok).toBe(false)
+    expect(checkExplainCodes(["DROP TABLE"], active, []).ok).toBe(false)
+  })
+
+  it("rejects a flag that is no longer on the session", () => {
+    expect(checkExplainCodes(["scan_distance"], active, [])).toEqual({
+      ok: false,
+      error: "Some of the flags you ticked are no longer on this session. Reload and try again.",
+    })
+  })
+
+  it("rejects a flag already in a request waiting for review", () => {
+    const open = req({ appeal_id: "p", flag_codes: ["device_changed"] })
+    expect(checkExplainCodes(["device_changed"], active, [open])).toEqual({
+      ok: false,
+      error: "You already sent an explanation for New device. Open that request instead.",
+    })
+  })
+
+  it("treats a request with no flag list as covering every flag", () => {
+    expect(checkExplainCodes(["offsite_time_in"], active, [req({ flag_codes: null })]).ok).toBe(false)
+  })
+
+  it("lets the request being edited keep its own flags", () => {
+    const own = req({ appeal_id: "own", flag_codes: ["device_changed"] })
+    expect(checkExplainCodes(["device_changed"], active, [own], "own")).toEqual({
+      ok: true,
+      codes: ["device_changed"],
+    })
+  })
+
+  it("allows a flag whose earlier explanation was declined", () => {
+    const declined = req({ status: "rejected", flag_codes: ["device_changed"] })
+    expect(checkExplainCodes(["device_changed"], active, [declined]).ok).toBe(true)
   })
 })
 
@@ -168,11 +416,12 @@ describe("explainPrompt", () => {
     ["timeout_device_mismatch", "Why did you time out from a different phone or browser?"],
   ])("asks the right question for %s", (code, text) => {
     expect(explainPrompt([code])).toBe(text)
+    expect(flagQuestion(code)).toBe(text)
   })
 
-  it("asks about each flag when there are several", () => {
+  it("points to the question under each ticked flag when there are several", () => {
     expect(explainPrompt(["offsite_time_in", "device_changed"])).toBe(
-      "Explain what happened for each flag."
+      "Answer the question under each flag you ticked."
     )
   })
 
@@ -185,12 +434,19 @@ describe("explainPrompt", () => {
   it("falls back for an unknown code or no flags", () => {
     expect(explainPrompt(["something_new"])).toBe("Tell your facilitator what happened.")
     expect(explainPrompt([])).toBe("Tell your facilitator what happened.")
+    expect(flagQuestion("something_new")).toBe("Tell your facilitator what happened.")
   })
 })
 
 describe("links", () => {
   it("opens the request form on the flag scenario for a session", () => {
     expect(explainHref("s-1")).toBe("/student/request?scenario=flag&session=s-1")
+  })
+
+  it("can point at one flag", () => {
+    expect(explainHref("s-1", "device_changed")).toBe(
+      "/student/request?scenario=flag&session=s-1&flag=device_changed"
+    )
   })
 
   it("opens one request", () => {

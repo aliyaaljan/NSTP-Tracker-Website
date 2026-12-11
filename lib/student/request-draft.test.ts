@@ -18,6 +18,7 @@ const draft: RequestDraft = {
     date: "",
     timeIn: "08:00",
     timeOut: "16:00",
+    flagCodes: [],
   },
   fileCount: 1,
   savedAt: NOW - 60_000,
@@ -26,6 +27,25 @@ const draft: RequestDraft = {
 describe("parseRequestDraft", () => {
   it("round-trips a valid draft", () => {
     expect(parseRequestDraft(JSON.stringify(draft), NOW)).toEqual(draft)
+  })
+
+  it("keeps the ticked flags of a flag explanation", () => {
+    const flagDraft: RequestDraft = {
+      ...draft,
+      timeCorrection: { ...draft.timeCorrection, scenario: "flag", flagCodes: ["device_changed"] },
+    }
+    expect(parseRequestDraft(JSON.stringify(flagDraft), NOW)).toEqual(flagDraft)
+  })
+
+  it("reads a draft saved before flags could be ticked as no ticks", () => {
+    const { flagCodes: _omit, ...oldTc } = draft.timeCorrection
+    const parsed = parseRequestDraft(JSON.stringify({ ...draft, timeCorrection: oldTc }), NOW)
+    expect(parsed?.timeCorrection.flagCodes).toEqual([])
+  })
+
+  it("drops ticked flags it can't read", () => {
+    const bad = { ...draft, timeCorrection: { ...draft.timeCorrection, flagCodes: ["ok_code", 7] } }
+    expect(parseRequestDraft(JSON.stringify(bad), NOW)?.timeCorrection.flagCodes).toEqual([])
   })
 
   it("returns null when the draft is older than the max age", () => {

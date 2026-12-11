@@ -1,9 +1,10 @@
 "use client"
 
-// What a student sees about a flagged session (Concern 1, Step 8b): a ⚑ count for
-// lists (also used by the facilitator's Daily Time Record), the flag panel (what each flag means, how to clear it, and where their
-// explanation stands), the history of cleared flags, and the heads-up shown on the
-// Attendance page right after a flagged time-in / time-out.
+// What a student sees about a flagged session (Concern 1, Steps 8b and 11b): a ⚑
+// count for lists (also used by the facilitator's Daily Time Record), the flag
+// panel (what each flag means, how to clear it, and where the student's
+// explanation of each flag stands), the history of cleared flags, and the
+// heads-up shown on the Attendance page right after a flagged time-in / time-out.
 //
 // Student wording only: every flag here went through toStudentFlag (no staff
 // message, no meta), and a clearance carries the clearer's role, never a name.
@@ -12,7 +13,13 @@ import Link from "next/link"
 import { IconFlag, IconFlagOff } from "@tabler/icons-react"
 import { flagCountLabel, studentFlagFootnote, type StudentFlag } from "@/lib/attendance/flag-reasons"
 import type { SessionRequest, StudentFlagClearance } from "@/lib/attendance/session-detail"
-import { explainHref, explainState, requestHref } from "@/lib/student/flag-explain"
+import {
+  explainButtonLabel,
+  explainHref,
+  requestHref,
+  sessionExplainSummary,
+  type FlagExplainEntry,
+} from "@/lib/student/flag-explain"
 import { manilaDateKey } from "@/lib/student/leader/scan-history"
 import { formatDateKeyLong } from "@/lib/student/rendered-calendar"
 
@@ -42,10 +49,6 @@ export function uniqueFlags<F extends Pick<StudentFlag, "code" | "message">>(fla
 /** "Dec 10, 2026" (Asia/Manila) from an ISO timestamp. */
 function manilaDay(iso: string | null | undefined): string {
   return formatDateKeyLong(manilaDateKey(iso))
-}
-
-function flagWord(n: number): string {
-  return n === 1 ? "flag" : "flags"
 }
 
 // ── Flag count ────────────────────────────────────────────────────────
@@ -150,9 +153,88 @@ function FlagList({ flags, showHowToClear }: { flags: StudentFlag[]; showHowToCl
   )
 }
 
+const noteStyle: React.CSSProperties = {
+  fontSize: 12.5,
+  color: "#5C4A2A",
+  wordBreak: "break-word",
+}
+
+/** Where one flag's explanation stands, under that flag (Step 11b). */
+function FlagExplainStatus({
+  sessionId,
+  entry,
+  showExplainLink,
+}: {
+  sessionId: string
+  entry: FlagExplainEntry
+  /** Per-flag "Explain →" links only when 2+ flags still need explaining. */
+  showExplainLink: boolean
+}) {
+  const r = entry.request
+  const row: React.CSSProperties = {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "baseline",
+    gap: "4px 12px",
+    marginTop: 6,
+  }
+
+  if (entry.status === "explain") {
+    return showExplainLink ? (
+      <div style={row}>
+        <Link href={explainHref(sessionId, entry.code)} style={textLink}>
+          Explain →
+        </Link>
+      </div>
+    ) : null
+  }
+  if (!r) return null
+
+  if (entry.status === "pending") {
+    return (
+      <div style={row}>
+        <span style={{ ...noteStyle, fontWeight: 600 }}>
+          ✓ Explanation sent {manilaDay(r.created_at)} ·{" "}
+          {r.status === "under_review" ? "Under review" : "Pending review"}
+        </span>
+        <Link href={requestHref(r.appeal_id)} style={textLink}>
+          View request →
+        </Link>
+      </div>
+    )
+  }
+
+  const decidedOn = manilaDay(r.resolved_at ?? r.created_at)
+  return (
+    <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 4 }}>
+      <span style={{ ...noteStyle, fontWeight: 600 }}>
+        {entry.status === "declined"
+          ? `Your explanation was declined on ${decidedOn}.`
+          : `Your explanation was approved on ${decidedOn}, but your facilitator kept this flag.`}
+      </span>
+      {r.resolution_note && (
+        <span style={noteStyle}>
+          <span style={{ fontWeight: 700 }}>Facilitator&apos;s note:</span> {r.resolution_note}
+        </span>
+      )}
+      <div style={{ ...row, marginTop: 0 }}>
+        {entry.status === "declined" && showExplainLink && (
+          <Link href={explainHref(sessionId, entry.code)} style={textLink}>
+            Explain again →
+          </Link>
+        )}
+        <Link href={requestHref(r.appeal_id)} style={textLink}>
+          View request →
+        </Link>
+      </div>
+    </div>
+  )
+}
+
 /**
- * A flagged session's flags, how to clear them, and where the student's
- * explanation stands (explain / pending / declined / approved but kept).
+ * A flagged session's flags, each with how to clear it and where the student's
+ * explanation of it stands (explain / pending / declined / approved but kept),
+ * and one "Explain N flags" button for every flag still to explain.
  * Renders nothing when the session has no active flags.
  */
 export function FlagPanel({
@@ -168,8 +250,9 @@ export function FlagPanel({
 }) {
   const list = uniqueFlags(flags)
   if (list.length === 0) return null
-  const { state, request } = explainState(flags, requests)
-  const many = list.length > 1
+  const summary = sessionExplainSummary(flags, requests)
+  const toExplain = summary.toExplain.length
+  const many = summary.flags.length > 1
 
   return (
     <div
@@ -187,15 +270,44 @@ export function FlagPanel({
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <IconFlag size={16} stroke={2.2} color={FLAG_AMBER.icon} style={{ flexShrink: 0 }} aria-hidden="true" />
         <span style={{ fontSize: 13.5, fontWeight: 800 }}>
-          {many ? `${list.length} flags for your facilitator to review` : "Flagged for your facilitator to review"}
+          {many
+            ? `${summary.flags.length} flags for your facilitator to review`
+            : "Flagged for your facilitator to review"}
         </span>
       </div>
 
-      <FlagList flags={list} showHowToClear={state === "explain" || state === "declined"} />
-
-      <div style={{ fontSize: 11.5, color: FLAG_AMBER.text, marginTop: 10, opacity: 0.9 }}>
-        {studentFlagFootnote(status)}
-      </div>
+      {/* One entry per flag code: its message(s), how to clear it, its status */}
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+        {summary.flags.map((entry, i) => {
+          const ofCode = list.filter((f) => f.code === entry.code)
+          const stillToExplain = entry.status === "explain" || entry.status === "declined"
+          return (
+            <li
+              key={entry.code}
+              style={{
+                minWidth: 0,
+                paddingTop: i === 0 ? 0 : 10,
+                marginTop: i === 0 ? 0 : 10,
+                borderTop: i === 0 ? "none" : `1px dashed ${FLAG_AMBER.border}`,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 700, color: "#5C3D0E" }}>{entry.label}</div>
+              {ofCode.map((f, j) => (
+                <div key={j} style={{ fontSize: 12.5, color: "#5C4A2A", marginTop: 2, wordBreak: "break-word" }}>
+                  {f.message}
+                </div>
+              ))}
+              {stillToExplain && ofCode[0] && (
+                <div style={{ fontSize: 12, color: FLAG_AMBER.text, marginTop: 4, lineHeight: 1.5, wordBreak: "break-word" }}>
+                  <span style={{ fontWeight: 700 }}>How to clear it: </span>
+                  {ofCode[0].howToClear}
+                </div>
+              )}
+              <FlagExplainStatus sessionId={sessionId} entry={entry} showExplainLink={toExplain >= 2} />
+            </li>
+          )
+        })}
+      </ul>
 
       <div
         style={{
@@ -204,63 +316,14 @@ export function FlagPanel({
           borderTop: `1px dashed ${FLAG_AMBER.border}`,
           display: "flex",
           flexDirection: "column",
-          gap: 8,
+          gap: 10,
         }}
       >
-        {state === "explain" && (
+        <div style={{ fontSize: 11.5, color: FLAG_AMBER.text, opacity: 0.9 }}>{studentFlagFootnote(status)}</div>
+        {toExplain > 0 && (
           <Link href={explainHref(sessionId)} style={{ ...primaryButton, alignSelf: "flex-start" }}>
-            {many ? "Explain these flags" : "Explain this flag"}
+            {explainButtonLabel(toExplain)}
           </Link>
-        )}
-
-        {state === "pending" && request && (
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "4px 12px" }}>
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#5C4A2A" }}>
-              Explanation sent {manilaDay(request.created_at)} ·{" "}
-              {request.status === "under_review" ? "Under review" : "Pending review"}
-            </span>
-            <Link href={requestHref(request.appeal_id)} style={textLink}>
-              View request →
-            </Link>
-          </div>
-        )}
-
-        {state === "declined" && request && (
-          <>
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#5C4A2A" }}>
-              Your explanation was declined on {manilaDay(request.resolved_at ?? request.created_at)}.
-            </span>
-            {request.resolution_note && (
-              <span style={{ fontSize: 12.5, color: "#5C4A2A", wordBreak: "break-word" }}>
-                <span style={{ fontWeight: 700 }}>Facilitator&apos;s note:</span> {request.resolution_note}
-              </span>
-            )}
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px 14px" }}>
-              <Link href={explainHref(sessionId)} style={primaryButton}>
-                Explain again
-              </Link>
-              <Link href={requestHref(request.appeal_id)} style={textLink}>
-                View request →
-              </Link>
-            </div>
-          </>
-        )}
-
-        {state === "approved_kept" && request && (
-          <>
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#5C4A2A" }}>
-              Your explanation was approved on {manilaDay(request.resolved_at ?? request.created_at)}, but
-              your facilitator kept the {flagWord(list.length)}.
-            </span>
-            {request.resolution_note && (
-              <span style={{ fontSize: 12.5, color: "#5C4A2A", wordBreak: "break-word" }}>
-                <span style={{ fontWeight: 700 }}>Facilitator&apos;s note:</span> {request.resolution_note}
-              </span>
-            )}
-            <Link href={requestHref(request.appeal_id)} style={textLink}>
-              View request →
-            </Link>
-          </>
         )}
       </div>
     </div>

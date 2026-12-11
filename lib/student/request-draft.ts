@@ -4,6 +4,7 @@
 // Attached files can't be stored — only how many there were.
 
 import type { TimeCorrectionState, TimeScenario } from "@/lib/student/time-correction"
+import { parseFlagCodes } from "@/lib/attendance/flag-clear"
 
 export type RequestDraft = {
   formTypeId: string
@@ -73,6 +74,8 @@ export function parseRequestDraft(
       date: d.timeCorrection.date,
       timeIn: d.timeCorrection.timeIn,
       timeOut: d.timeCorrection.timeOut,
+      // ticked flags (Step 11b); none in an older draft or one that can't be read
+      flagCodes: parseFlagCodes((d.timeCorrection as Record<string, unknown>).flagCodes) ?? [],
     },
     fileCount: d.fileCount,
     savedAt: d.savedAt,

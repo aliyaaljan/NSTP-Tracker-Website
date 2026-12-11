@@ -1,19 +1,48 @@
-// Client-safe helpers for a student explaining a flagged session (Concern 1, Step 8b):
-// where the session stands (explain / pending / declined / approved but kept), the
-// pre-filled title + Details prompt, and the links into the request page.
+// Client-safe helpers for a student explaining a flagged session (Concern 1,
+// Steps 8b and 11b): where each flag stands (explain / pending / declined /
+// approved but kept), which flags to tick by default, where a link should land,
+// the outcome of each flag a request explained, the duplicate check the server
+// runs again, the pre-filled title + Details prompt, and the links into the
+// request page.
+//
+// A flag is picked by its code. A request explains the codes in its flag_codes;
+// null (sent before students could pick flags) means every flag on the session.
 //
 // Type-only import: session-detail.ts is server-only, but `import type` is erased.
 import type { SessionRequest } from "@/lib/attendance/session-detail"
+import { flagLabel } from "@/lib/attendance/flag-reasons"
+import { UNREADABLE_FLAGS, parseFlagCodes } from "@/lib/attendance/flag-clear"
 
-export type ExplainState = "explain" | "pending" | "declined" | "approved_kept" | "none"
+export type FlagStatus = "explain" | "pending" | "declined" | "approved_kept"
 
-/** The parts of a request about the session that decide its explain state. */
+/** The parts of a request about the session that decide where its flags stand. */
 export type ExplainRequest = Pick<
   SessionRequest,
-  "appeal_id" | "status" | "has_requested_times" | "created_at" | "resolved_at" | "resolution_note"
+  | "appeal_id"
+  | "status"
+  | "has_requested_times"
+  | "created_at"
+  | "resolved_at"
+  | "resolution_note"
+  | "flag_codes"
 >
 
 type FlagLike = { code: string; at: string }
+
+export type FlagExplainEntry = {
+  code: string
+  label: string
+  status: FlagStatus
+  /** The request behind the status (none for explain with nothing sent). */
+  request: ExplainRequest | null
+}
+
+export type SessionExplainSummary = {
+  flags: FlagExplainEntry[] // one per active flag code, in first-seen order
+  toExplain: string[] // explain + declined: what the student still has to do
+  pending: string[]
+  kept: string[]
+}
 
 const OPEN_STATUSES = new Set(["pending", "under_review", "open"])
 
@@ -26,39 +55,222 @@ function latest<T extends { created_at: string }>(list: T[]): T | null {
   return list.reduce<T | null>((best, r) => (!best || ms(r.created_at) > ms(best.created_at) ? r : best), null)
 }
 
-/**
- * Where a flagged session stands. Only flag explanations count (a request linked to
- * the session that asks for no new times).
- * - no active flags → none
- * - an explanation waiting for review → pending
- * - else the latest decided one, if sent after the newest flag:
- *   rejected → declined, approved (flags kept) → approved_kept
- * - otherwise (nothing sent, withdrawn, or a newer flag since) → explain
- */
-export function explainState(
-  flags: FlagLike[],
-  requests: ExplainRequest[]
-): { state: ExplainState; request: ExplainRequest | null } {
-  if (flags.length === 0) return { state: "none", request: null }
-
-  const explanations = requests.filter((r) => !r.has_requested_times)
-
-  const open = latest(explanations.filter((r) => OPEN_STATUSES.has(r.status)))
-  if (open) return { state: "pending", request: open }
-
-  const newestFlag = Math.max(...flags.map((f) => ms(f.at)))
-  const decided = latest(
-    explanations.filter((r) => r.status === "rejected" || r.status === "approved")
-  )
-  if (decided && ms(decided.created_at) >= newestFlag) {
-    return { state: decided.status === "rejected" ? "declined" : "approved_kept", request: decided }
-  }
-  return { state: "explain", request: null }
+/** A session's requests as PostgREST embeds them (attendance_session → appeal). */
+export type EmbeddedExplainAppeal = {
+  appeal_id: string
+  created_at: string
+  resolved_at: string | null
+  resolution_note: string | null
+  requested_time_in: string | null
+  requested_time_out: string | null
+  flag_codes: string[] | null
+  appeal_status: { code: string } | null
 }
 
-/** Sessions the student still has to explain (counted on the dashboard). */
-export function needsExplanation(state: ExplainState): boolean {
-  return state === "explain" || state === "declined"
+/** The select for EmbeddedExplainAppeal, embedded in an attendance_session query. */
+export const EXPLAIN_APPEAL_SELECT = `appeal ( appeal_id, created_at, resolved_at, resolution_note, requested_time_in,
+           requested_time_out, flag_codes, appeal_status:appeal_status_id ( code ) )`
+
+export function toExplainRequests(appeals: EmbeddedExplainAppeal[] | null | undefined): ExplainRequest[] {
+  return (appeals ?? []).map((a) => ({
+    appeal_id: a.appeal_id,
+    status: a.appeal_status?.code ?? "",
+    has_requested_times: !!(a.requested_time_in || a.requested_time_out),
+    created_at: a.created_at,
+    resolved_at: a.resolved_at,
+    resolution_note: a.resolution_note,
+    flag_codes: a.flag_codes ?? null,
+  }))
+}
+
+/** A flag explanation (no new times asked for) that explains this flag code. */
+export function explainsCode(r: ExplainRequest, code: string): boolean {
+  return !r.has_requested_times && (r.flag_codes == null || r.flag_codes.includes(code))
+}
+
+/**
+ * Where one flag code stands:
+ * - an explanation of it waiting for review → pending
+ * - else the latest decided one, if sent after the code's newest flag:
+ *   rejected → declined, approved (flag kept) → approved_kept
+ * - otherwise (nothing sent, withdrawn, or raised again since) → explain
+ */
+function codeStatus(
+  code: string,
+  newestAt: number,
+  requests: ExplainRequest[]
+): { status: FlagStatus; request: ExplainRequest | null } {
+  const about = requests.filter((r) => explainsCode(r, code))
+
+  const open = latest(about.filter((r) => OPEN_STATUSES.has(r.status)))
+  if (open) return { status: "pending", request: open }
+
+  const decided = latest(about.filter((r) => r.status === "rejected" || r.status === "approved"))
+  if (decided && ms(decided.created_at) >= newestAt) {
+    return { status: decided.status === "rejected" ? "declined" : "approved_kept", request: decided }
+  }
+  return { status: "explain", request: null }
+}
+
+/**
+ * Each active flag code with its own status, plus the codes still to explain,
+ * pending and kept. `excludeAppealId` leaves out the request being edited, so
+ * its own flags aren't shown as already sent.
+ */
+export function sessionExplainSummary(
+  flags: FlagLike[],
+  requests: ExplainRequest[],
+  opts: { excludeAppealId?: string | null } = {}
+): SessionExplainSummary {
+  const newest = new Map<string, number>()
+  for (const f of flags) newest.set(f.code, Math.max(newest.get(f.code) ?? 0, ms(f.at)))
+
+  const others = opts.excludeAppealId
+    ? requests.filter((r) => r.appeal_id !== opts.excludeAppealId)
+    : requests
+
+  const entries: FlagExplainEntry[] = [...newest].map(([code, at]) => ({
+    code,
+    label: flagLabel(code),
+    ...codeStatus(code, at, others),
+  }))
+
+  const codesWith = (...statuses: FlagStatus[]) =>
+    entries.filter((e) => statuses.includes(e.status)).map((e) => e.code)
+
+  return {
+    flags: entries,
+    toExplain: codesWith("explain", "declined"),
+    pending: codesWith("pending"),
+    kept: codesWith("approved_kept"),
+  }
+}
+
+/** A session the student still has to explain (counted on the dashboard). */
+export function needsExplanation(summary: SessionExplainSummary): boolean {
+  return summary.toExplain.length > 0
+}
+
+/** The flags ticked when the form opens: the linked flag if it can be explained, else all still to explain. */
+export function defaultExplainCodes(summary: SessionExplainSummary, linkedCode?: string | null): string[] {
+  if (linkedCode && summary.toExplain.includes(linkedCode)) return [linkedCode]
+  return [...summary.toExplain]
+}
+
+function flagCount(n: number): string {
+  return `${n} ${n === 1 ? "flag" : "flags"}`
+}
+
+/** The session picker's note: "2 flags to explain" / "explanation pending" / "reviewed". */
+export function explainPickerLabel(summary: SessionExplainSummary): string {
+  if (summary.toExplain.length > 0) return `${flagCount(summary.toExplain.length)} to explain`
+  if (summary.pending.length > 0) return "explanation pending"
+  if (summary.kept.length > 0) return "reviewed"
+  return ""
+}
+
+/** "Explain 1 flag" / "Explain 2 flags". */
+export function explainButtonLabel(count: number): string {
+  return `Explain ${flagCount(count)}`
+}
+
+export type ExplainLinkTarget =
+  | { kind: "form"; codes: string[] }
+  | { kind: "request"; appealId: string; why: "pending" | "reviewed" }
+
+function newestRequest(entries: FlagExplainEntry[], status: FlagStatus): ExplainRequest | null {
+  return latest(
+    entries.filter((e) => e.status === status && e.request).map((e) => e.request as ExplainRequest)
+  )
+}
+
+/**
+ * Where an "Explain" link lands. The form, ticking the linked flag or everything
+ * still to explain; the waiting request when the linked flag (or every flag) was
+ * already sent; the reviewed request when every flag was kept.
+ */
+export function explainLinkTarget(summary: SessionExplainSummary, linkedCode: string | null): ExplainLinkTarget {
+  const linked = linkedCode ? summary.flags.find((f) => f.code === linkedCode) : undefined
+  if (linked?.status === "pending" && linked.request) {
+    return { kind: "request", appealId: linked.request.appeal_id, why: "pending" }
+  }
+  if (summary.toExplain.length > 0) {
+    return { kind: "form", codes: defaultExplainCodes(summary, linkedCode) }
+  }
+  const pending = newestRequest(summary.flags, "pending")
+  if (pending) return { kind: "request", appealId: pending.appeal_id, why: "pending" }
+  const kept = newestRequest(summary.flags, "approved_kept")
+  if (kept) return { kind: "request", appealId: kept.appeal_id, why: "reviewed" }
+  return { kind: "form", codes: [] }
+}
+
+export type ExplainOutcome = "waiting" | "still_flagged" | "kept" | "cleared"
+
+export const EXPLAIN_OUTCOME_LABELS: Record<ExplainOutcome, string> = {
+  waiting: "Waiting for review",
+  still_flagged: "Still flagged",
+  kept: "Kept by your facilitator",
+  cleared: "Cleared",
+}
+
+/**
+ * What became of each flag a request explained, for the student's request view.
+ * null for a request with no flag list (it explains every flag on the session).
+ */
+export function explainOutcomes(
+  flagCodes: string[] | null | undefined,
+  requestStatus: string,
+  activeCodes: string[]
+): { code: string; label: string; outcome: ExplainOutcome }[] | null {
+  if (flagCodes == null) return null
+  const active = new Set(activeCodes)
+  return flagCodes.map((code) => {
+    let outcome: ExplainOutcome = "cleared"
+    if (active.has(code)) {
+      if (OPEN_STATUSES.has(requestStatus)) outcome = "waiting"
+      else if (requestStatus === "approved") outcome = "kept"
+      else outcome = "still_flagged"
+    }
+    return { code, label: flagLabel(code), outcome }
+  })
+}
+
+export const NO_FLAGS_TO_EXPLAIN = "Tick at least one flag to explain."
+
+/**
+ * The server's check of the flags a student explains: a readable, non-empty
+ * list of flags still on the session, none of them already in another request
+ * waiting for review (`excludeAppealId` is the request being edited).
+ */
+export function checkExplainCodes(
+  codes: unknown,
+  activeFlags: { code: string }[],
+  requests: ExplainRequest[],
+  excludeAppealId?: string | null
+): { ok: true; codes: string[] } | { ok: false; error: string } {
+  const cleaned = parseFlagCodes(codes)
+  if (!cleaned) return { ok: false, error: UNREADABLE_FLAGS }
+  if (cleaned.length === 0) return { ok: false, error: NO_FLAGS_TO_EXPLAIN }
+
+  const active = new Set(activeFlags.map((f) => f.code))
+  if (cleaned.some((c) => !active.has(c))) {
+    return {
+      ok: false,
+      error: "Some of the flags you ticked are no longer on this session. Reload and try again.",
+    }
+  }
+
+  const open = requests.filter(
+    (r) => r.appeal_id !== excludeAppealId && OPEN_STATUSES.has(r.status)
+  )
+  const taken = cleaned.find((c) => open.some((r) => explainsCode(r, c)))
+  if (taken) {
+    return {
+      ok: false,
+      error: `You already sent an explanation for ${flagLabel(taken)}. Open that request instead.`,
+    }
+  }
+  return { ok: true, codes: cleaned }
 }
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -71,7 +283,7 @@ function shortDate(dateKey: string | null): string | null {
   return month ? `${month} ${Number(m[3])}` : null
 }
 
-/** Request title: "Off-site time-in · Dec 10", or "2 flags · Jul 12". */
+/** Request title from the ticked flags: "Off-site time-in · Dec 10", or "2 flags · Jul 12". */
 export function explainTitle(
   flags: { code: string; label: string }[],
   dateKey: string | null
@@ -91,19 +303,25 @@ const PROMPTS: Record<string, string> = {
   scan_distance: "Where were you when you made your QR, and where was the scanner?",
   timeout_device_mismatch: "Why did you time out from a different phone or browser?",
 }
-const PROMPT_SEVERAL = "Explain what happened for each flag."
+const PROMPT_SEVERAL = "Answer the question under each flag you ticked."
 const PROMPT_UNKNOWN = "Tell your facilitator what happened."
+
+/** The question a student answers about one flag (shown under a ticked flag). */
+export function flagQuestion(code: string): string {
+  return PROMPTS[code] ?? PROMPT_UNKNOWN
+}
 
 /** The Details placeholder for an explanation of these flag codes. */
 export function explainPrompt(codes: string[]): string {
   const unique = [...new Set(codes)]
   if (unique.length > 1) return PROMPT_SEVERAL
-  return PROMPTS[unique[0] ?? ""] ?? PROMPT_UNKNOWN
+  return flagQuestion(unique[0] ?? "")
 }
 
-/** Opens Send Request on "Explain a flagged session" with this session picked. */
-export function explainHref(sessionId: string): string {
-  return `/student/request?scenario=flag&session=${encodeURIComponent(sessionId)}`
+/** Opens Send Request on "Explain a flagged session" with this session (and flag) picked. */
+export function explainHref(sessionId: string, code?: string): string {
+  const base = `/student/request?scenario=flag&session=${encodeURIComponent(sessionId)}`
+  return code ? `${base}&flag=${encodeURIComponent(code)}` : base
 }
 
 /** Opens one of the student's requests. */
