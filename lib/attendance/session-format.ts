@@ -3,13 +3,23 @@
 // event. Pure functions over the attendance_session_details shapes, so History,
 // Profile and the Details pop-up all say the same thing.
 //
+// Step 9 adds the staff wording (facilitator / admin Session details): an
+// `audience` argument where the words differ ("assigned site", not "your site";
+// the Daily Time Record's status names), plus staff-only helpers (device tag,
+// scanner distance, site summary). The student wording is the default.
+//
 // Type-only import: session-detail.ts is server-only, but `import type` is
 // erased at build, so nothing server-side reaches the client bundle.
 import type {
+  DeviceInfo,
+  SessionSite,
   SiteProximity,
   StudentDeviceInfo,
   StudentEventDetail,
 } from "@/lib/attendance/session-detail"
+
+/** Who the words are for: the student about their own session, or staff. */
+export type Audience = "student" | "staff"
 
 // ── Status ────────────────────────────────────────────────────────────
 
@@ -26,12 +36,19 @@ export const SESSION_STATUS_STYLE: Record<string, StatusInfo> = {
 
 const UNKNOWN_STATUS_STYLE = { bg: "#F3F4F6", color: "#374151" }
 
-export function statusInfo(code: string): StatusInfo {
-  const known = SESSION_STATUS_STYLE[code]
-  if (known) return known
+function titleCase(code: string): string {
   const words = code.replace(/_/g, " ").trim()
-  const label = words ? words.charAt(0).toUpperCase() + words.slice(1) : "Unknown"
-  return { label, ...UNKNOWN_STATUS_STYLE }
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Unknown"
+}
+
+/**
+ * Badge label + colours. Staff see the Daily Time Record's names (Closed / Open /
+ * Voided / Corrected); students see SESSION_STATUS_STYLE's. Same colours.
+ */
+export function statusInfo(code: string, audience: Audience = "student"): StatusInfo {
+  const known = SESSION_STATUS_STYLE[code]
+  if (!known) return { label: titleCase(code), ...UNKNOWN_STATUS_STYLE }
+  return audience === "staff" ? { ...known, label: titleCase(code) } : known
 }
 
 /** Sessions that count toward hours (same rule as the dashboard). */
@@ -57,6 +74,16 @@ export function hoursLabel(s: HoursInput): string {
   return `${h} hrs`
 }
 
+/**
+ * Staff hours: the same number as the Daily Time Record row (get_my_students'
+ * hours, 2 decimals), "—" while open, "Not counted" when voided.
+ */
+export function staffHoursLabel(status: string, hours: number | null): string {
+  if (status === "open") return "—"
+  if (status === "voided") return "Not counted"
+  return `${hours ?? 0} hrs`
+}
+
 /** What to show in place of a time-out that never happened. */
 export function timeOutFallback(status: string): string {
   if (status === "open") return "Not timed out yet"
@@ -77,7 +104,7 @@ type LocatedEvent = Pick<StudentEventDetail, "lat" | "lng"> & {
   proximity: SiteProximity | null
 }
 
-export function proximityLabel(e: LocatedEvent): string {
+export function proximityLabel(e: LocatedEvent, audience: Audience = "student"): string {
   if (e.lat == null || e.lng == null) return "Location not recorded"
   const p = e.proximity
   if (!p || p.site_count === 0 || !p.site_label) return "No site set"
@@ -85,9 +112,44 @@ export function proximityLabel(e: LocatedEvent): string {
   if (p.distance_outside_m == null) return `Away from ${p.site_label}`
   const dist = formatDistance(p.distance_outside_m)
   if (p.at_other_site_label) {
-    return `At ${p.at_other_site_label}, ${dist} from your site (${p.site_label})`
+    const whose = audience === "staff" ? "assigned site" : "your site"
+    return `At ${p.at_other_site_label}, ${dist} from ${whose} (${p.site_label})`
   }
   return `${dist} away from ${p.site_label}`
+}
+
+/** Metres between two GPS points (haversine, same as SQL haversine_m). */
+export function distanceMeters(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+): number {
+  const R = 6371000
+  const rad = (deg: number) => (deg * Math.PI) / 180
+  const h =
+    Math.sin(rad(b.lat - a.lat) / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+/**
+ * Staff summary under the status row: which site the session is judged
+ * against, and where the time-in / time-out were (null when neither happened).
+ */
+export function siteSummary(
+  sites: SessionSite[],
+  timeIn: LocatedEvent | null,
+  timeOut: LocatedEvent | null
+): { site: string; location: string | null } {
+  const assigned = sites.find((s) => s.is_assigned)
+  const site = assigned
+    ? `Assigned site: ${assigned.label ?? "Unnamed site"}`
+    : sites.length > 0
+      ? "No assigned site — checked against all class sites"
+      : "No class sites set"
+  const parts: string[] = []
+  if (timeIn) parts.push(`Time in: ${proximityLabel(timeIn, "staff")}`)
+  if (timeOut) parts.push(`Time out: ${proximityLabel(timeOut, "staff")}`)
+  return { site, location: parts.length > 0 ? parts.join(" · ") : null }
 }
 
 export function accuracyLabel(
@@ -113,9 +175,25 @@ export function deviceLabel(d: StudentDeviceInfo | null): string | null {
   return null
 }
 
+/** First 4 letters/digits of an nstp_device_id ("3f9a"), so staff can tell phones apart. */
+export function shortDeviceTag(id: string | null | undefined): string | null {
+  if (!id) return null
+  const tag = id.replace(/[^0-9a-z]/gi, "").slice(0, 4).toLowerCase()
+  return tag || null
+}
+
+/** Staff device line: "Android · Chrome (mobile) · Device 3f9a". Never the IP. */
+export function staffDeviceLabel(d: DeviceInfo | null): string | null {
+  if (!d) return null
+  const tag = shortDeviceTag(d.device_id)
+  const parts = [deviceLabel(d), tag ? `Device ${tag}` : null].filter(present)
+  return parts.length > 0 ? parts.join(" · ") : null
+}
+
 export function sourceLabel(
   e: Pick<StudentEventDetail, "source" | "recorded_by"> | null,
-  which: "in" | "out"
+  which: "in" | "out",
+  audience: Audience = "student"
 ): string | null {
   if (!e) return null
   switch (e.source) {
@@ -125,6 +203,9 @@ export function sourceLabel(
     case "self_student":
       return which === "in" ? "Self time-in" : "Self time-out"
     case "adviser_manual":
+      if (audience === "staff") {
+        return present(e.recorded_by) ? `Entered by ${e.recorded_by}` : "Entered by a facilitator"
+      }
       return "Entered by your facilitator"
     case "system_auto":
       return "Recorded automatically"

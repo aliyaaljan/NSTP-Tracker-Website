@@ -1,12 +1,16 @@
 // Labelled map pin ("IN" / "OUT") shared by SessionMap's Leaflet markers
 // (rendered to static HTML) and the Details pop-up's legend. No Leaflet import
 // here, so the legend stays server-render safe.
+//
+// "SCAN" (Step 9, staff only): where the scanner's phone was at a QR scan. Same
+// pin, its own colour, because it marks a different phone from the student's.
 
-export type PinKind = "in" | "out"
+export type PinKind = "in" | "out" | "scan"
 
 export const PIN: Record<PinKind, { color: string; label: string; legend: string }> = {
   in: { color: "#7B1D1D", label: "IN", legend: "Time in" },
   out: { color: "#1D4ED8", label: "OUT", legend: "Time out" },
+  scan: { color: "#6D28D9", label: "SCAN", legend: "Scanner" },
 }
 
 // Site circles on the map (and their legend chips).
@@ -68,7 +72,8 @@ export function PinGlyph({
           style={{
             transform: `rotate(${45 - leanDeg}deg)`,
             color: "#FFFFFF",
-            fontSize: Math.round(9 * scale * 10) / 10,
+            // 4-letter labels ("SCAN") a point smaller, to fit inside the head.
+            fontSize: Math.round((label.length > 3 ? 8 : 9) * scale * 10) / 10,
             fontWeight: 700,
             letterSpacing: "0.3px",
             lineHeight: 1,

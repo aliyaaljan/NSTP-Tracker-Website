@@ -1841,6 +1841,12 @@ $function$;
 --     through in attendance_session_details' own (snake_case) shape — TS types in
 --     lib/attendance/session-detail.ts. Staff data (device ids, IPs, scanner): this
 --     RPC is facilitator/admin-only (guard above).
+--   • Concern 1 Step 9 (2026-12-11): also flagHistory (cleared flags, with the
+--     clearer's name) and requests (appeals linked to the session), both straight
+--     from attendance_session_details, for the facilitator's Session details pop-up
+--     (lib/attendance/staff-session.ts). Additive jsonb keys: no drop needed.
+--     locations + geofence are legacy (the deployed main's Map.tsx reads them);
+--     remove them once main no longer does.
 -- create or replace cannot change a return type, so adding a column requires a
 -- drop before recreating.
 drop function if exists public.get_my_students(uuid);
@@ -1967,7 +1973,9 @@ begin
                  'resolutionNote', d->'resolution_note',
                  'timeInDetail',   d->'time_in',
                  'timeOutDetail',  d->'time_out',
-                 'sites',          d->'sites'
+                 'sites',          d->'sites',
+                 'flagHistory',    d->'flag_history',
+                 'requests',       d->'requests'
                )
                order by x.ord
              ), '[]'::jsonb) as sessions

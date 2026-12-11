@@ -29,7 +29,7 @@ const MAROON = "#7B1D1D"
 const GREY = { bg: "#F9FAFB", border: "#E5E7EB", text: "#6B7280", dark: "#374151" }
 
 /** One entry per distinct flag (a code can be raised twice with the same student text). */
-export function uniqueFlags(flags: StudentFlag[]): StudentFlag[] {
+export function uniqueFlags<F extends Pick<StudentFlag, "code" | "message">>(flags: F[]): F[] {
   const seen = new Set<string>()
   return flags.filter((f) => {
     const key = `${f.code}\u0000${f.message}`
@@ -50,13 +50,16 @@ function flagWord(n: number): string {
 
 // ── Chip ──────────────────────────────────────────────────────────────
 
-/** "Flagged" / "2 flags" in amber; a grey "Flag cleared" when only history is left. */
+/**
+ * "Flagged" / "2 flags" in amber; a grey "Flag cleared" when only history is left.
+ * Only counts flags, so staff flags (FlagReason) work too (facilitator rows, Step 9).
+ */
 export function FlagChip({
   flags,
   cleared = false,
   small = false,
 }: {
-  flags: StudentFlag[]
+  flags: Pick<StudentFlag, "code" | "message">[]
   cleared?: boolean
   small?: boolean
 }) {

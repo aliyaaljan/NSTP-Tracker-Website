@@ -5,9 +5,10 @@
 // own (assigned) site solid green and labelled "Your site", the rest grey and
 // dashed. Load it with next/dynamic and ssr: false (Leaflet needs `window`).
 //
-// Markers are generic, so the facilitator view (Step 9) can add a scanner pin.
+// Markers are generic: the facilitator view (Step 9) adds SCAN pins (the
+// scanner's phone) and calls the student's site the "Assigned site".
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
   Circle,
@@ -22,6 +23,7 @@ import {
 import "leaflet/dist/leaflet.css"
 import { divIcon, latLng, latLngBounds, type LatLngBounds } from "leaflet"
 import type { SessionSite } from "@/lib/attendance/session-detail"
+import { pinLeans } from "@/lib/attendance/staff-session"
 import {
   PIN_HEIGHT,
   PIN_SIZE,
@@ -32,6 +34,8 @@ import {
 } from "@/components/shared/attendance/PinGlyph"
 
 export type SessionMapMarker = {
+  /** Unique per map (e.g. "scan-in"); defaults to `kind`. */
+  id?: string
   kind: PinKind
   lat: number
   lng: number
@@ -45,11 +49,14 @@ type SessionMapProps = {
   height: number
   /** Show the +/- buttons (off on phones: pinch-zoom instead, and they cover labels). */
   zoomControl?: boolean
+  /** What the student's own site is called: "Your site" (student) / "Assigned site" (staff). */
+  assignedLabel?: string
 }
 
-// When the IN and OUT pins would overlap on screen at the current zoom, they
-// lean apart (rotated around their tips, so each still points at its spot).
-const LEAN_DEG = 40
+const markerId = (m: SessionMapMarker) => m.id ?? m.kind
+
+// Pins that would overlap on screen at the current zoom lean apart (rotated
+// around their tips, so each still points at its spot): see pinLeans.
 const FIT_OPTIONS = { padding: [30, 30] as [number, number], maxZoom: 18 }
 
 function pinIcon(kind: PinKind, leanDeg: number) {
@@ -82,35 +89,33 @@ function FitToContent({ bounds, boundsKey }: { bounds: LatLngBounds; boundsKey: 
   return null
 }
 
-// Reports whether two pins are closer on screen than a pin is wide; re-checked
-// after every zoom / move (including the initial fit).
+// Works out each pin's lean from where the pins are on screen; re-checked after
+// every zoom / move (including the initial fit).
 function PinOverlapWatcher({
-  a,
-  b,
+  markers,
   onChange,
 }: {
-  a: SessionMapMarker | undefined
-  b: SessionMapMarker | undefined
-  onChange: (overlap: boolean) => void
+  markers: SessionMapMarker[]
+  onChange: (leans: Record<string, number>) => void
 }) {
   const map = useMap()
-  const aLat = a?.lat, aLng = a?.lng, bLat = b?.lat, bLng = b?.lng
+  // Stands in for `markers` (a new array every render).
+  const key = markers.map((m) => `${markerId(m)}:${m.lat},${m.lng}`).join("|")
   useEffect(() => {
-    if (aLat == null || aLng == null || bLat == null || bLng == null) {
-      onChange(false)
-      return
-    }
     const check = () => {
-      const pa = map.latLngToContainerPoint([aLat, aLng])
-      const pb = map.latLngToContainerPoint([bLat, bLng])
-      onChange(pa.distanceTo(pb) < PIN_SIZE)
+      const points = markers.map((m) => {
+        const p = map.latLngToContainerPoint([m.lat, m.lng])
+        return { id: markerId(m), kind: m.kind, x: p.x, y: p.y }
+      })
+      onChange(pinLeans(points, PIN_SIZE))
     }
     check()
     map.on("zoomend moveend", check)
     return () => {
       map.off("zoomend moveend", check)
     }
-  }, [map, aLat, aLng, bLat, bLng, onChange])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, key, onChange])
   return null
 }
 
@@ -119,16 +124,15 @@ export default function SessionMap({
   sites,
   height,
   zoomControl = true,
+  assignedLabel = "Your site",
 }: SessionMapProps) {
   const hasAssigned = sites.some((s) => s.is_assigned)
 
-  const inPin = markers.find((m) => m.kind === "in")
-  const outPin = markers.find((m) => m.kind === "out")
-  const [overlap, setOverlap] = useState(false)
-  const leanByKind: Record<PinKind, number> = {
-    in: overlap ? -LEAN_DEG : 0,
-    out: overlap ? LEAN_DEG : 0,
-  }
+  const [leans, setLeansState] = useState<Record<string, number>>({})
+  // Skip identical results so a pan doesn't re-render every pin.
+  const setLeans = useCallback((next: Record<string, number>) => {
+    setLeansState((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+  }, [])
 
   // Frame the pins plus the student's own site (all sites when none is assigned).
   const { bounds, boundsKey } = useMemo(() => {
@@ -157,7 +161,7 @@ export default function SessionMap({
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
       <FitToContent bounds={bounds} boundsKey={boundsKey} />
-      <PinOverlapWatcher a={inPin} b={outPin} onChange={setOverlap} />
+      <PinOverlapWatcher markers={markers} onChange={setLeans} />
 
       {sites.map((site) => {
         const own = hasAssigned ? site.is_assigned : true
@@ -178,14 +182,14 @@ export default function SessionMap({
             <Popup>
               <strong style={{ display: "block" }}>{site.label ?? "Class site"}</strong>
               <span style={{ fontSize: 12, color: "#555" }}>
-                {site.is_assigned ? "Your site" : "Class site"} · {site.radius_m} m radius
+                {site.is_assigned ? assignedLabel : "Class site"} · {site.radius_m} m radius
               </span>
             </Popup>
           </Circle>
         )
       })}
 
-      {/* "Your site" label at the top edge of the student's site, clear of the pins. */}
+      {/* "Your site" / "Assigned site" label at the top edge of the student's site, clear of the pins. */}
       {sites
         .filter((s) => s.is_assigned)
         .map((site) => {
@@ -199,14 +203,18 @@ export default function SessionMap({
               interactive={false}
             >
               <Tooltip permanent direction="top" offset={[0, -2]}>
-                Your site · {site.label ?? "Assigned site"}
+                {assignedLabel} · {site.label ?? "Assigned site"}
               </Tooltip>
             </CircleMarker>
           )
         })}
 
       {markers.map((m) => (
-        <Marker key={m.kind} position={[m.lat, m.lng]} icon={pinIcon(m.kind, leanByKind[m.kind])}>
+        <Marker
+          key={markerId(m)}
+          position={[m.lat, m.lng]}
+          icon={pinIcon(m.kind, leans[markerId(m)] ?? 0)}
+        >
           <Popup>
             <strong style={{ display: "block", marginBottom: 2 }}>{m.title}</strong>
             {m.lines.map((line, i) => (
