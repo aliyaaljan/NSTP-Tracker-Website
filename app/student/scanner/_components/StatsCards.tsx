@@ -94,9 +94,9 @@ export function StatsCards({
   const getIcon = (iconName: string, size: number, color: string) => {
     switch (iconName) {
       case "ti-circle-check":
-        return <IconClock size={size} stroke={2} color={color} />
-      case "ti-clock":
         return <IconCheck size={size} stroke={2} color={color} />
+      case "ti-clock":
+        return <IconClock size={size} stroke={2} color={color} />
       case "ti-user-x":
         return <IconUserX size={size} stroke={2} color={color} />
       default:
