@@ -140,6 +140,8 @@ export async function getAdviserPendingRequests(): Promise<
         flagClearances: app.attendance_session_id
           ? clearances[app.attendance_session_id] ?? []
           : [],
+        // the Date column sorts by this instant, not the display text below
+        createdAt: app.created_at ?? null,
         date: app.created_at
           ? new Date(app.created_at).toLocaleDateString("en-US", {
               month: "short",

@@ -107,7 +107,8 @@ interface PendingRequest {
   appeal_id: string
   appeal_type_id: string
   appeal_type_name: string
-  date: string
+  date: string // display text, e.g. "Dec 11, 2026"
+  createdAt: string | null // ISO instant the request was sent; what the Date column sorts by
   title: string
   note: string
   resolution_note: string
@@ -1355,6 +1356,13 @@ function MyStudentsContent() {
 
   const sortedPending = pendingSortField
     ? [...filteredPending].sort((a, b) => {
+        // "date" is display text ("Dec 11, 2026"), which sorts by month name:
+        // sort by when the request was sent instead, time of day included.
+        if (pendingSortField === "date") {
+          const at = a.createdAt ? new Date(a.createdAt).getTime() || 0 : 0
+          const bt = b.createdAt ? new Date(b.createdAt).getTime() || 0 : 0
+          return pendingSortDirection === "asc" ? at - bt : bt - at
+        }
         const av = a[pendingSortField]
         const bv = b[pendingSortField]
         if (typeof av === "number" && typeof bv === "number") {
