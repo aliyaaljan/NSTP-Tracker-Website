@@ -37,15 +37,19 @@ export function StaffFlagSummary({
   activeFlags,
   clearances,
   currentAppealId,
+  hideActive = false,
 }: {
   activeFlags: FlagReason[]
   clearances: FlagClearance[]
   /** Marks the clear made when this request was approved. */
   currentAppealId?: string
+  /** Shows only the flag history (a FlagClearChecklist lists the active flags). */
+  hideActive?: boolean
 }) {
+  if (hideActive && clearances.length === 0) return null
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12, lineHeight: 1.45 }}>
-      {activeFlags.length > 0 ? (
+      {hideActive ? null : activeFlags.length > 0 ? (
         <FlagList flags={activeFlags} color="#92400E" />
       ) : (
         <div style={{ color: "#6B7280" }}>This session has no active flags.</div>

@@ -7,6 +7,7 @@ import { lookupId } from "../lookups"
 import { revalidatePath } from "next/cache"
 import { formatClassLabel } from "@/lib/shared/class-label"
 import type { FlagReason } from "@/lib/attendance/flag-reasons"
+import { NO_FLAGS_TICKED, UNREADABLE_FLAGS, parseFlagCodes } from "@/lib/attendance/flag-clear"
 import { fetchFlagClearances } from "@/lib/attendance/session-detail"
 import { notifyStudentOnAppealResolved } from "@/lib/email/notifications"
 import { notifyStudentOnResolutionPush } from "../push/notifications"
@@ -20,9 +21,12 @@ type ActionResult<T = void> =
 export type ApproveCorrection = {
   // edit = fix times on an existing session; add = create a missing session;
   // restore = supply the time-out for an auto-voided session (-> corrected);
-  // clear_flag = leave times, clear ALL flags on the session (kept in its flag
-  // history, attendance_flag_clearance); none = approve only.
+  // clear_flag = leave times, clear the session's flags with `flagCodes` (all of
+  // them when flagCodes is left out); cleared flags stay in the session's flag
+  // history (attendance_flag_clearance); none = approve only.
   action: "edit" | "add" | "restore" | "clear_flag" | "none"
+  // clear_flag only: the flag codes the facilitator ticked (Step 11a).
+  flagCodes?: string[]
   attendanceSessionId?: string | null
   sessionDate?: string // YYYY-MM-DD (for add/edit/restore)
   timeIn?: string // HH:MM 24h
@@ -62,6 +66,7 @@ export async function getAdviserPendingRequests(): Promise<
           attendance_session_id,
           requested_time_in,
           requested_time_out,
+          flag_codes,
           created_at,
           appeal_status!inner (name, code),
           appeal_type:appeal_type_id (name),
@@ -120,6 +125,8 @@ export async function getAdviserPendingRequests(): Promise<
         attendanceSessionId: app.attendance_session_id ?? null,
         requestedTimeIn: app.requested_time_in ?? null,
         requestedTimeOut: app.requested_time_out ?? null,
+        // Flag explanations: the flag codes it explains; null = all of them.
+        flagCodes: (app.flag_codes ?? null) as string[] | null,
         session: session
           ? {
               startedAt: session.started_at ?? null,
@@ -326,12 +333,20 @@ export async function approveRequestWithCorrection(
       if (!correction.attendanceSessionId) {
         return { ok: false, error: "Missing session for clear-flag" }
       }
-      // Clears the flags AND keeps them in attendance_flag_clearance (who, when,
-      // why, which request). The RPC also refuses a session that isn't this
-      // request's student's. Returns null when there was nothing to clear.
-      const { error } = await service.rpc("clear_session_flags", {
+      // The ticked flag codes; left out = every flag (callers from before Step 11a).
+      let codes: string[] | null = null
+      if (correction.flagCodes !== undefined) {
+        codes = parseFlagCodes(correction.flagCodes)
+        if (!codes) return { ok: false, error: UNREADABLE_FLAGS }
+        if (codes.length === 0) return { ok: false, error: NO_FLAGS_TICKED }
+      }
+      // Clears those flags AND keeps them in attendance_flag_clearance (who,
+      // when, why, which request). The RPC also refuses a session that isn't
+      // this request's student's. Returns null when none of them were left.
+      const { error } = await service.rpc("clear_session_flag_codes", {
         p_session_id: correction.attendanceSessionId,
         p_cleared_by: guard.userId,
+        p_codes: codes,
         p_note: correction.resolutionNote ?? null,
         p_appeal_id: appealId,
       })

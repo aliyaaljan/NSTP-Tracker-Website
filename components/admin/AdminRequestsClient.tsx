@@ -8,7 +8,14 @@ import {
   type AdminStudentRequestRow,
 } from "@/lib/admin/student-requests-actions"
 import { formatHm } from "@/lib/admin/student-request-plan"
-import { StaffFlagSummary, flagWord } from "@/components/shared/attendance/StaffFlagSummary"
+import { StaffFlagSummary } from "@/components/shared/attendance/StaffFlagSummary"
+import FlagClearChecklist from "@/components/shared/attendance/FlagClearChecklist"
+import {
+  approveFlagsLabel,
+  countFlagsWithCodes,
+  explainedCodes,
+  flagGroups,
+} from "@/lib/attendance/flag-clear"
 import type { AdminCurrentUser } from "@/lib/admin/settings"
 import { PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
@@ -262,10 +269,17 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
   const router = useRouter()
   const [note, setNote] = useState("")
   const activeFlagCount = r.activeFlags.length
-  // Approving a flag explanation clears the flags by default (Charles 2026-12-10);
-  // they stay in the session's flag history.
-  const [clearFlag, setClearFlag] = useState(r.plan.kind === "flag" && activeFlagCount > 0)
-  const willClearFlags = r.plan.kind === "flag" && clearFlag && activeFlagCount > 0
+  const activeFlagCodes = flagGroups(r.activeFlags).map((g) => g.code)
+  const isFlagCase = r.plan.kind === "flag"
+  // The flags this request explains (all of them for a request with no flag list).
+  const requestExplainedCodes = isFlagCase ? explainedCodes(r.flagCodes, activeFlagCodes) : []
+  // Approving a flag explanation clears the flags it explains by default
+  // (Charles 2026-12-10, per flag since Step 11a); they stay in the session's
+  // flag history.
+  const [clearCodes, setClearCodes] = useState<string[]>(requestExplainedCodes)
+  const flagCodesToClear = isFlagCase ? clearCodes.filter((c) => activeFlagCodes.includes(c)) : []
+  const flagsToClearCount = countFlagsWithCodes(r.activeFlags, flagCodesToClear)
+  const choosingFlags = r.canDecide && isFlagCase && activeFlagCount > 0
   const [decideError, setDecideError] = useState<string | null>(null)
   const [pendingDecision, setPendingDecision] = useState<"approved" | "rejected" | null>(null)
   const [isPending, startTransition] = useTransition()
@@ -276,7 +290,9 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
     setDecideError(null)
     setPendingDecision(decision)
     startTransition(async () => {
-      const res = await adminDecideStudentRequest(r.appealId, decision, note, { clearFlag: willClearFlags })
+      const res = await adminDecideStudentRequest(r.appealId, decision, note, {
+        clearFlagCodes: flagCodesToClear,
+      })
       if (!res.ok) {
         setDecideError(res.error)
         setPendingDecision(null)
@@ -384,11 +400,35 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                 <div style={{ fontWeight: 700, color: "#6B7280", fontSize: 14, marginBottom: 6 }}>
                   Flags on this session
                 </div>
-                <StaffFlagSummary
-                  activeFlags={r.activeFlags}
-                  clearances={r.flagClearances}
-                  currentAppealId={r.appealId}
-                />
+                {choosingFlags ? (
+                  // Tick which flags approving clears (the ones this request
+                  // explains start ticked); the history stays below.
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <FlagClearChecklist
+                      flags={r.activeFlags}
+                      selected={flagCodesToClear}
+                      onChange={setClearCodes}
+                      label="Flags to clear when you approve"
+                      tags={Object.fromEntries(requestExplainedCodes.map((c) => [c, "explained in this request"]))}
+                      disabled={isPending}
+                    />
+                    <div style={{ fontSize: 12, color: "#6B7280" }}>
+                      Cleared flags stay in the session&apos;s flag history. Unticked flags stay on the session.
+                    </div>
+                    <StaffFlagSummary
+                      activeFlags={r.activeFlags}
+                      clearances={r.flagClearances}
+                      currentAppealId={r.appealId}
+                      hideActive
+                    />
+                  </div>
+                ) : (
+                  <StaffFlagSummary
+                    activeFlags={r.activeFlags}
+                    clearances={r.flagClearances}
+                    currentAppealId={r.appealId}
+                  />
+                )}
               </div>
             )}
         </div>
@@ -421,19 +461,6 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                 </div>
               )}
             </div>
-
-            {plan.kind === "flag" && activeFlagCount > 0 && (
-              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, color: "#2C2C2A" }}>
-                <input
-                  type="checkbox"
-                  checked={clearFlag}
-                  onChange={(e) => setClearFlag(e.target.checked)}
-                  disabled={isPending}
-                  style={{ marginTop: 2 }}
-                />
-                Clear the {flagWord(activeFlagCount)} on this session (kept in its flag history)
-              </label>
-            )}
 
             <textarea
               value={note}
@@ -493,11 +520,7 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                     ? "Approve & Apply"
                     : plan.kind === "leader"
                       ? "Approve & Assign Leader"
-                      : plan.kind === "flag" && activeFlagCount > 0
-                        ? willClearFlags
-                          ? `Approve & clear ${flagWord(activeFlagCount)}`
-                          : `Approve, keep ${flagWord(activeFlagCount)}`
-                        : "Approve"}
+                      : (isFlagCase && approveFlagsLabel(flagsToClearCount, activeFlagCount)) || "Approve"}
               </button>
             </div>
           </div>

@@ -4,15 +4,29 @@
 // it in Step 13). Same layout and pins as the student's pop-up, plus what only
 // staff see: the scanner's phone (a SCAN pin and a line on the card), short
 // device tags, the full flag messages, who cleared earlier flags, and buttons
-// to open a request about the session or edit the session.
+// to open a request about the session or edit the session. The class's own
+// facilitator can also clear chosen flags right in the flag box, with a note
+// the student sees (Step 11a; `onClearFlags`).
 //
 // Staff wording: "assigned site", the Daily Time Record's status names, and
 // the name of whoever entered a manual session.
 
-import type { ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { IconFlag, IconFlagOff } from "@tabler/icons-react"
 import { NstpModal, type ModalAction } from "@/components/shared/Modal"
 import type { EventDetail, SessionRequest } from "@/lib/attendance/session-detail"
+import {
+  CLEAR_NOTE_MAX,
+  clearFlagsLabel,
+  codesInOpenRequests,
+  countFlagsWithCodes,
+  flagGroups,
+  openExplanations,
+  validateClearInput,
+} from "@/lib/attendance/flag-clear"
+// Type-only: erased at build, so the server action module isn't pulled in here.
+import type { ClearFlagsResult } from "@/lib/facilitator/flag-actions"
+import FlagClearChecklist from "@/components/shared/attendance/FlagClearChecklist"
 import {
   accuracyLabel,
   proximityLabel,
@@ -49,6 +63,11 @@ interface StaffSessionDetailsProps {
   /** Shows "Open →" on each request it returns true for in `canOpenRequest`. */
   onOpenRequest?: (appealId: string) => void
   canOpenRequest?: (appealId: string) => boolean
+  /**
+   * Shows "Clear flags" on a flagged session (the class's facilitator only;
+   * admins can't clear flags directly). Resolves once the page has fresh data.
+   */
+  onClearFlags?: (codes: string[], note: string) => Promise<ClearFlagsResult>
 }
 
 export default function StaffSessionDetails({
@@ -60,6 +79,7 @@ export default function StaffSessionDetails({
   onEditSession,
   onOpenRequest,
   canOpenRequest,
+  onClearFlags,
 }: StaffSessionDetailsProps) {
   if (!session) return null
 
@@ -79,9 +99,11 @@ export default function StaffSessionDetails({
     >
       <StaffSessionBody
         session={session}
+        studentName={studentName}
         isMobile={isMobile}
         onOpenRequest={onOpenRequest}
         canOpenRequest={canOpenRequest}
+        onClearFlags={onClearFlags}
       />
     </NstpModal>
   )
@@ -89,14 +111,18 @@ export default function StaffSessionDetails({
 
 function StaffSessionBody({
   session,
+  studentName,
   isMobile,
   onOpenRequest,
   canOpenRequest,
+  onClearFlags,
 }: {
   session: StaffSession
+  studentName: string
   isMobile: boolean
   onOpenRequest?: (appealId: string) => void
   canOpenRequest?: (appealId: string) => boolean
+  onClearFlags?: (codes: string[], note: string) => Promise<ClearFlagsResult>
 }) {
   const summary = siteSummary(session.sites, session.timeInDetail, session.timeOutDetail)
   const requests = session.requests ?? []
@@ -115,7 +141,15 @@ function StaffSessionBody({
         </div>
       </div>
 
-      <StaffFlags session={session} />
+      {/* Keyed so a half-written clear never carries over to another session. */}
+      <StaffFlags
+        key={session.id}
+        session={session}
+        studentName={studentName}
+        onClearFlags={onClearFlags}
+        onOpenRequest={onOpenRequest}
+        canOpenRequest={canOpenRequest}
+      />
 
       <SessionMapBlock
         markers={sessionMarkers(session)}
@@ -147,12 +181,83 @@ function StaffSessionBody({
   )
 }
 
-/** Active flags (staff messages) and earlier clears; nothing when neither exists. */
-function StaffFlags({ session }: { session: StaffSession }) {
+/**
+ * Active flags (staff messages) and earlier clears; nothing when neither
+ * exists. With `onClearFlags`, "Clear flags" turns the box into a tick list
+ * (every flag ticked), a required note and Cancel / "Clear N flags".
+ */
+function StaffFlags({
+  session,
+  studentName,
+  onClearFlags,
+  onOpenRequest,
+  canOpenRequest,
+}: {
+  session: StaffSession
+  studentName: string
+  onClearFlags?: (codes: string[], note: string) => Promise<ClearFlagsResult>
+  onOpenRequest?: (appealId: string) => void
+  canOpenRequest?: (appealId: string) => boolean
+}) {
   const active = session.flagReasons ?? []
   const history = session.flagHistory ?? []
-  if (active.length === 0 && history.length === 0) return null
   const isActive = active.length > 0
+  const codes = flagGroups(active).map((g) => g.code)
+
+  const [clearing, setClearing] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
+  const [note, setNote] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const noteId = useId()
+
+  // The note is the one thing left to do once every flag starts ticked.
+  useEffect(() => {
+    if (clearing) noteRef.current?.focus()
+  }, [clearing])
+
+  if (!isActive && history.length === 0) return null
+  const inClearMode = clearing && isActive && !!onClearFlags
+
+  // Flags can change while the form is open (a live update): only current ones count.
+  const chosen = selected.filter((c) => codes.includes(c))
+  const clearCount = countFlagsWithCodes(active, chosen)
+
+  const requests = session.requests ?? []
+  const waiting = openExplanations(requests)
+  const latestWaiting = waiting[waiting.length - 1] ?? null // oldest first
+  const covered = codesInOpenRequests(requests, codes)
+  const tags = Object.fromEntries(covered.map((c) => [c, "in a pending request"]))
+  const canOpenWaiting =
+    !!latestWaiting && !!onOpenRequest && (canOpenRequest?.(latestWaiting.appeal_id) ?? true)
+
+  function startClearing() {
+    setSelected(codes)
+    setNote("")
+    setError(null)
+    setClearing(true)
+  }
+
+  async function submit() {
+    if (!onClearFlags) return
+    const input = validateClearInput(chosen, note)
+    if (!input.ok) {
+      setError(input.error)
+      return
+    }
+    setSaving(true)
+    setError(null)
+    const res = await onClearFlags(input.codes, input.note)
+    setSaving(false)
+    if (res.ok) {
+      setClearing(false)
+      setNote("")
+    } else {
+      setError(res.error)
+    }
+  }
+
   return (
     <div
       style={{
@@ -163,30 +268,176 @@ function StaffFlags({ session }: { session: StaffSession }) {
         fontFamily: FONT,
       }}
     >
-      <FlagHeading active={isActive}>
+      <FlagHeading
+        active={isActive}
+        action={
+          isActive && onClearFlags && !inClearMode ? (
+            <button
+              type="button"
+              onClick={startClearing}
+              style={{
+                padding: "4px 11px",
+                borderRadius: 999,
+                border: `1px solid ${FLAG_AMBER.border}`,
+                background: "#fff",
+                color: FLAG_AMBER.text,
+                fontSize: 12,
+                fontWeight: 700,
+                fontFamily: "inherit",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Clear flags
+            </button>
+          ) : null
+        }
+      >
         {isActive ? `${active.length} ${flagWord(active.length)}` : "Flags cleared"}
       </FlagHeading>
-      <StaffFlagSummary activeFlags={active} clearances={history} />
+
+      {inClearMode ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {latestWaiting && (
+            <div
+              role="note"
+              style={{
+                background: "#fff",
+                border: "1px solid #E5E7EB",
+                borderLeft: `3px solid ${FLAG_AMBER.border}`,
+                borderRadius: 8,
+                padding: "8px 10px",
+                fontSize: 12,
+                lineHeight: 1.45,
+                color: "#374151",
+              }}
+            >
+              <strong>{studentName || "This student"}</strong> has a pending request about these
+              flags. Approving it clears them and answers the student.
+              {canOpenWaiting && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    onClick={() => onOpenRequest!(latestWaiting.appeal_id)}
+                    style={{ ...LINK_STYLE, background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                  >
+                    Open request →
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <FlagClearChecklist
+            flags={active}
+            selected={chosen}
+            onChange={setSelected}
+            label="Which flags are you clearing?"
+            tags={tags}
+            disabled={saving}
+          />
+
+          <div>
+            <label
+              htmlFor={noteId}
+              style={{ display: "block", marginBottom: 6, fontSize: 12.5, fontWeight: 700, color: "#374151" }}
+            >
+              Why are you clearing {chosen.length === 1 && clearCount === 1 ? "this flag" : "these flags"}?
+            </label>
+            <textarea
+              id={noteId}
+              ref={noteRef}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              maxLength={CLEAR_NOTE_MAX}
+              rows={3}
+              disabled={saving}
+              placeholder="e.g. Checked with the site coordinator; the student was on duty there."
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                padding: "8px 10px",
+                border: "1px solid #D1D5DB",
+                borderRadius: 8,
+                background: "#fff",
+                fontSize: 13,
+                fontFamily: "inherit",
+                lineHeight: 1.45,
+                resize: "vertical",
+              }}
+            />
+            <div style={{ marginTop: 4, fontSize: 11.5, color: T.muted }}>The student will see this note.</div>
+          </div>
+
+          {error && (
+            <div role="alert" style={{ fontSize: 12.5, color: "#B91C1C" }}>
+              {error}
+            </div>
+          )}
+
+          <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 8 }}>
+            <button
+              type="button"
+              className="nstp-modal-btn nstp-modal-btn-secondary"
+              onClick={() => setClearing(false)}
+              disabled={saving}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="nstp-modal-btn nstp-modal-btn-primary"
+              onClick={submit}
+              disabled={saving || chosen.length === 0 || !note.trim()}
+            >
+              {saving ? "Clearing…" : clearFlagsLabel(clearCount)}
+            </button>
+          </div>
+
+          <StaffFlagSummary activeFlags={active} clearances={history} hideActive />
+        </div>
+      ) : (
+        <StaffFlagSummary activeFlags={active} clearances={history} />
+      )}
     </div>
   )
 }
 
-function FlagHeading({ active, children }: { active: boolean; children: ReactNode }) {
+function FlagHeading({
+  active,
+  action,
+  children,
+}: {
+  active: boolean
+  action?: ReactNode
+  children: ReactNode
+}) {
   const Icon = active ? IconFlag : IconFlagOff
   return (
     <div
       style={{
         display: "flex",
         alignItems: "center",
-        gap: 6,
+        justifyContent: "space-between",
+        gap: 8,
         marginBottom: 6,
-        fontSize: 13,
-        fontWeight: 700,
-        color: active ? FLAG_AMBER.text : "#374151",
       }}
     >
-      <Icon size={15} stroke={2.2} color={active ? FLAG_AMBER.icon : "#6B7280"} aria-hidden="true" />
-      {children}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 13,
+          fontWeight: 700,
+          color: active ? FLAG_AMBER.text : "#374151",
+        }}
+      >
+        <Icon size={15} stroke={2.2} color={active ? FLAG_AMBER.icon : "#6B7280"} aria-hidden="true" />
+        {children}
+      </div>
+      {action}
     </div>
   )
 }

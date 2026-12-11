@@ -302,6 +302,11 @@ create table appeal (
   resolution_note          text,
   resolved_by_user_id      uuid references app_user(app_user_id),
   resolved_at              timestamptz,
+  -- Flag explanations only (a request linked to a session, no requested times):
+  -- the flag codes it explains. null = every flag on the session (requests sent
+  -- before students could pick flags). Clearing on approval follows the
+  -- facilitator's ticks, not this list (clear_session_flag_codes, 0005).
+  flag_codes               text[],
   created_at               timestamptz not null default now(),
   updated_at               timestamptz not null default now()
 );

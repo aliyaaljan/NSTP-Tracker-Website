@@ -137,6 +137,7 @@ function qrSession(): SessionDetail {
         created_at: "2026-12-10T05:00:00+00:00",
         resolved_at: "2026-12-11T01:00:00+00:00",
         resolution_note: "Thanks, noted.",
+        flag_codes: ["offsite_time_in"],
       },
     ],
   }
@@ -248,6 +249,12 @@ describe("toStudentView", () => {
   it("keeps the requests linked to the session", () => {
     const v = toStudentView(qrSession())
     expect(v.requests).toEqual(qrSession().requests)
+  })
+
+  it("gives a request without a flag list (older DB function) flag_codes null", () => {
+    const s = qrSession()
+    delete s.requests[0].flag_codes
+    expect(toStudentView(s).requests[0].flag_codes).toBeNull()
   })
 
   it("treats missing flag_history / requests (older DB function) as empty", () => {

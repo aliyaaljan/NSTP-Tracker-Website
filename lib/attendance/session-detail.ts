@@ -86,6 +86,9 @@ export type SessionRequest = {
   created_at: string
   resolved_at: string | null
   resolution_note: string | null // the facilitator's note to the student
+  // Flag explanations: the flag codes it explains; null = all of them (sent
+  // before students could pick flags). Absent from data older than Step 11a.
+  flag_codes?: string[] | null
 }
 
 export type SessionDetail = {
@@ -249,6 +252,7 @@ function toStudentRequest(r: SessionRequest): SessionRequest {
     created_at: r.created_at,
     resolved_at: r.resolved_at,
     resolution_note: r.resolution_note,
+    flag_codes: r.flag_codes ?? null,
   }
 }
 

@@ -230,17 +230,19 @@ revoke execute on function public.offsite_flag_reason(text, jsonb, text) from au
 
 -- ============================================================
 -- attendance_flag_clearance — history of cleared session flags
--- (Concern 1, Step 8a). Clearing a flag empties
+-- (Concern 1, Step 8a). Clearing flags removes them from
 -- attendance_session.flag_reasons; this table keeps what was cleared, by whom,
 -- when, why (note) and for which request (appeal_id), so the student, the
 -- facilitator and the admin can still see it. One row per clear; a session
--- flagged → cleared → flagged again → cleared has two rows.
+-- flagged → cleared → flagged again → cleared has two rows, and so does a
+-- session whose flags were cleared one at a time (Step 11a).
 --
 -- Append-only: rows are never edited. The one allowed UPDATE is the FK's own
 -- "on delete set null" when the linked request is deleted. Deletes happen only
 -- through the cascade from attendance_session (dev teardown).
 --
--- Written only by clear_session_flags() (service role). Readable through RLS by
+-- Written only by clear_session_flag_codes() (service role; clear_session_flags()
+-- is its clear-all wrapper). Readable through RLS by
 -- the session's facilitator and admins only — cleared_flag_reasons hold staff
 -- text and meta (device ids, IPs); students get student wording through server
 -- actions (attendance_session_details → toStudentView in TS).
@@ -249,7 +251,7 @@ create table if not exists public.attendance_flag_clearance (
   attendance_flag_clearance_id uuid primary key default gen_random_uuid(),
   attendance_session_id        uuid not null
                                references public.attendance_session(attendance_session_id) on delete cascade,
-  cleared_flag_reasons         jsonb not null,  -- the session's flag_reasons at the moment it was cleared
+  cleared_flag_reasons         jsonb not null,  -- the flag_reasons entries this clear removed (all, or the chosen codes)
   note                         text,            -- why it was cleared (the request's resolution note, or a direct note)
   appeal_id                    uuid references public.appeal(appeal_id) on delete set null,
   cleared_by_user_id           uuid not null references public.app_user(app_user_id),
@@ -299,17 +301,24 @@ create policy attendance_flag_clearance_read on public.attendance_flag_clearance
 -- which RLS does not).
 revoke insert, update, delete, truncate on public.attendance_flag_clearance from anon, authenticated;
 
--- clear_session_flags — clears a session's flags and records them in
--- attendance_flag_clearance, in one transaction. Returns the new history row's
--- id, or null when the session had no flags (nothing to clear).
+-- clear_session_flag_codes — clears some or all of a session's flags and
+-- records the cleared ones in attendance_flag_clearance, in one transaction
+-- (Concern 1, Step 11a). Returns the new history row's id, or null when none of
+-- the session's flags matched (nothing to clear).
 --   p_cleared_by — the facilitator/admin doing it (the caller checks they may)
+--   p_codes      — the flag codes to clear (every flag with that code goes);
+--                  null = all flags
 --   p_note       — why; blank becomes null
 --   p_appeal_id  — the request this approves, if any; must belong to the
 --                  session's enrollment
--- Service role only: callers authorize first (assertAdvisesAppeal in TS).
-create or replace function public.clear_session_flags(
+-- Flags not cleared stay on the session, and is_flagged stays true while any
+-- remain (keeps the is_flagged = (flag_reasons non-empty) CHECK).
+-- Service role only: callers authorize first (assertAdvisesAppeal /
+-- clearSessionFlags in TS).
+create or replace function public.clear_session_flag_codes(
   p_session_id uuid,
   p_cleared_by uuid,
+  p_codes      text[],
   p_note       text default null,
   p_appeal_id  uuid default null
 )
@@ -320,6 +329,8 @@ as $$
 declare
   v_reasons    jsonb;
   v_enrollment uuid;
+  v_cleared    jsonb;
+  v_remaining  jsonb;
   v_id         uuid;
 begin
   -- Lock the row so a flag added by a concurrent time-out is not lost.
@@ -344,18 +355,54 @@ begin
     return null;
   end if;
 
+  -- Split the flags, keeping their order: the ones to clear and the ones to keep.
+  select coalesce(jsonb_agg(r.value order by r.ord) filter (where r.hit), '[]'::jsonb),
+         coalesce(jsonb_agg(r.value order by r.ord) filter (where not r.hit), '[]'::jsonb)
+    into v_cleared, v_remaining
+  from (
+    select x.value, x.ord,
+           (p_codes is null or coalesce(x.value->>'code' = any(p_codes), false)) as hit
+    from jsonb_array_elements(v_reasons) with ordinality as x(value, ord)
+  ) r;
+
+  if jsonb_array_length(v_cleared) = 0 then
+    return null;
+  end if;
+
   insert into public.attendance_flag_clearance
     (attendance_session_id, cleared_flag_reasons, note, appeal_id, cleared_by_user_id)
   values
-    (p_session_id, v_reasons, nullif(btrim(p_note), ''), p_appeal_id, p_cleared_by)
+    (p_session_id, v_cleared, nullif(btrim(p_note), ''), p_appeal_id, p_cleared_by)
   returning attendance_flag_clearance_id into v_id;
 
   update public.attendance_session
-     set is_flagged = false, flag_reasons = '[]'::jsonb
+     set is_flagged   = jsonb_array_length(v_remaining) > 0,
+         flag_reasons = v_remaining
    where attendance_session_id = p_session_id;
 
   return v_id;
 end;
+$$;
+
+revoke execute on function public.clear_session_flag_codes(uuid, uuid, text[], text, uuid) from public;
+revoke execute on function public.clear_session_flag_codes(uuid, uuid, text[], text, uuid) from anon;
+revoke execute on function public.clear_session_flag_codes(uuid, uuid, text[], text, uuid) from authenticated;
+
+-- clear_session_flags — clears ALL of a session's flags. Kept (same signature)
+-- for callers from before Step 11a; it is clear_session_flag_codes with every
+-- code. Returns the history row's id, or null when there were no flags.
+-- Service role only.
+create or replace function public.clear_session_flags(
+  p_session_id uuid,
+  p_cleared_by uuid,
+  p_note       text default null,
+  p_appeal_id  uuid default null
+)
+returns uuid
+language sql
+set search_path = public, pg_temp
+as $$
+  select public.clear_session_flag_codes(p_session_id, p_cleared_by, null, p_note, p_appeal_id);
 $$;
 
 revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from public;
@@ -400,7 +447,8 @@ revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) fr
 -- requests: requests (appeals) linked to the session, oldest first:
 --   appeal_id, type (appeal_type code), title, status (code), status_name,
 --   has_requested_times (false = a flag explanation), created_at, resolved_at,
---   resolution_note
+--   resolution_note, flag_codes (the flags a flag explanation explains;
+--   null = all of them)
 create or replace function public.attendance_session_details(p_enrollment_id uuid)
 returns jsonb
 language sql stable
@@ -536,7 +584,8 @@ set search_path = public, pg_temp as $$
              'has_requested_times', (ap.requested_time_in is not null or ap.requested_time_out is not null),
              'created_at',          ap.created_at,
              'resolved_at',         ap.resolved_at,
-             'resolution_note',     ap.resolution_note)
+             'resolution_note',     ap.resolution_note,
+             'flag_codes',          ap.flag_codes)
              order by ap.created_at, ap.appeal_id) as items
     from   public.attendance_session a
     join   public.appeal        ap  on ap.attendance_session_id = a.attendance_session_id

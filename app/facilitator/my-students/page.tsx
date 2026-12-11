@@ -47,7 +47,15 @@ import LoadingPage from "@/components/shared/LoadingPage"
 import FacilitatorProfilePill from "@/components/facilitator/FacilitatorProfilePill"
 import type { FlagReason } from "@/lib/attendance/flag-reasons"
 import type { FlagClearance } from "@/lib/attendance/session-detail"
-import { StaffFlagSummary, flagWord } from "@/components/shared/attendance/StaffFlagSummary"
+import { StaffFlagSummary } from "@/components/shared/attendance/StaffFlagSummary"
+import FlagClearChecklist from "@/components/shared/attendance/FlagClearChecklist"
+import {
+  approveFlagsLabel,
+  countFlagsWithCodes,
+  explainedCodes,
+  flagGroups,
+} from "@/lib/attendance/flag-clear"
+import { clearSessionFlags } from "@/lib/facilitator/flag-actions"
 import { flagExplanationSummary } from "@/lib/admin/student-request-plan"
 import type { StaffSession } from "@/lib/attendance/staff-session"
 import StaffSessionDetails from "@/components/shared/attendance/StaffSessionDetails"
@@ -110,6 +118,8 @@ interface PendingRequest {
   attendanceSessionId: string | null
   requestedTimeIn: string | null
   requestedTimeOut: string | null
+  /** Flag explanations: the flag codes it explains; null = all of them. */
+  flagCodes: string[] | null
   session: {
     startedAt: string | null
     endedAt: string | null
@@ -891,7 +901,8 @@ function MyStudentsContent() {
   const [applyDate, setApplyDate] = useState("")
   const [applyTimeIn, setApplyTimeIn] = useState("")
   const [applyTimeOut, setApplyTimeOut] = useState("")
-  const [clearFlag, setClearFlag] = useState(false)
+  // Flag explanations: the flag codes ticked to clear on approval.
+  const [clearCodes, setClearCodes] = useState<string[]>([])
   const [leaderValidUntil, setLeaderValidUntil] = useState("")
   const [leaderValidUntilError, setLeaderValidUntilError] = useState("")
   const [validUntilTermRange, setValidUntilTermRange] = useState<{start_date: string, end_date: string} | null>(null)
@@ -902,9 +913,17 @@ function MyStudentsContent() {
     setApplyDate(plan.date)
     setApplyTimeIn(plan.timeIn)
     setApplyTimeOut(plan.timeOut)
-    // Approving a flag explanation clears the flags by default (Charles 2026-12-10);
-    // they stay in the session's flag history.
-    setClearFlag(plan.isFlagCase && (selectedRequest?.session?.flagReasons?.length ?? 0) > 0)
+    // Approving a flag explanation clears the flags it explains by default
+    // (Charles 2026-12-10, per flag since Step 11a); they stay in the session's
+    // flag history. A request with no flag list explains every flag.
+    setClearCodes(
+      plan.isFlagCase
+        ? explainedCodes(
+            selectedRequest?.flagCodes,
+            flagGroups(selectedRequest?.session?.flagReasons ?? []).map((g) => g.code)
+          )
+        : []
+    )
     setLeaderValidUntil(selectedRequest?.leaderRoleExpiresAt ?? "")
     setLeaderValidUntilError("")
 
@@ -926,8 +945,17 @@ function MyStudentsContent() {
 
   const applyPlan = deriveApplyPlan(selectedRequest)
   const isLeaderRoleTransfer = selectedRequest?.appeal_type_name === "Leader Role Transfer"
-  const activeFlagCount = selectedRequest?.session?.flagReasons?.length ?? 0
-  const willClearFlags = applyPlan.isFlagCase && clearFlag && activeFlagCount > 0
+  const activeFlags = selectedRequest?.session?.flagReasons ?? []
+  const activeFlagCount = activeFlags.length
+  const activeFlagCodes = flagGroups(activeFlags).map((g) => g.code)
+  // Only flags still on the session (a live update may have removed some).
+  const flagCodesToClear = applyPlan.isFlagCase
+    ? clearCodes.filter((c) => activeFlagCodes.includes(c))
+    : []
+  const flagsToClearCount = countFlagsWithCodes(activeFlags, flagCodesToClear)
+  const requestExplainedCodes = applyPlan.isFlagCase
+    ? explainedCodes(selectedRequest?.flagCodes, activeFlagCodes)
+    : []
 
   const selectedStatusOption = sessionStatusOptions.find(
     (opt) => opt.attendance_session_status_id === editStatus
@@ -3264,32 +3292,37 @@ function MyStudentsContent() {
                     </button>
                   )}
                   {applyPlan.isFlagCase ? (
-                    <>
+                    !isDecisionDisabled && activeFlagCount > 0 ? (
+                      // Deciding: tick which flags approving clears (the ones
+                      // this request explains start ticked); history below.
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <FlagClearChecklist
+                          flags={activeFlags}
+                          selected={flagCodesToClear}
+                          onChange={setClearCodes}
+                          label="Flags to clear when you approve"
+                          tags={Object.fromEntries(
+                            requestExplainedCodes.map((c) => [c, "explained in this request"])
+                          )}
+                          disabled={isApproving || isRejecting}
+                        />
+                        <div style={{ fontSize: 11.5, color: "var(--muted, #666)" }}>
+                          Cleared flags stay in the session&apos;s flag history. Unticked flags stay on the session.
+                        </div>
+                        <StaffFlagSummary
+                          activeFlags={activeFlags}
+                          clearances={selectedRequest.flagClearances ?? []}
+                          currentAppealId={selectedRequest.appeal_id}
+                          hideActive
+                        />
+                      </div>
+                    ) : (
                       <StaffFlagSummary
-                        activeFlags={selectedRequest.session?.flagReasons ?? []}
+                        activeFlags={activeFlags}
                         clearances={selectedRequest.flagClearances ?? []}
                         currentAppealId={selectedRequest.appeal_id}
                       />
-                      {!isDecisionDisabled && activeFlagCount > 0 && (
-                        <label
-                          style={{
-                            display: "flex",
-                            alignItems: "flex-start",
-                            gap: 8,
-                            fontSize: 13,
-                            marginTop: 10,
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={clearFlag}
-                            onChange={(e) => setClearFlag(e.target.checked)}
-                            style={{ marginTop: 2 }}
-                          />
-                          Clear the {flagWord(activeFlagCount)} on this session (kept in its flag history)
-                        </label>
-                      )}
-                    </>
+                    )
                   ) : (
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                       <div style={{ flex: "1 1 120px" }}>
@@ -3442,10 +3475,11 @@ function MyStudentsContent() {
                             selectedRequest.appeal_id,
                             {
                               action: applyPlan.isFlagCase
-                                ? willClearFlags
+                                ? flagCodesToClear.length > 0
                                   ? "clear_flag"
                                   : "none"
                                 : applyPlan.action,
+                              flagCodes: applyPlan.isFlagCase ? flagCodesToClear : undefined,
                               attendanceSessionId:
                                 selectedRequest.attendanceSessionId,
                               sessionDate: applyDate,
@@ -3462,7 +3496,12 @@ function MyStudentsContent() {
                             resolutionNote
                           )
                       if (res.ok) {
-                        await refreshRequests()
+                        // The Daily Time Record too: a correction or cleared flag
+                        // changes the session (the live update can lag).
+                        await Promise.all([
+                          refreshRequests(),
+                          userId ? fetchStudents(userId) : Promise.resolve(),
+                        ])
                         setSelectedRequest(null)
                         setResolutionNote("")
                       } else {
@@ -3483,11 +3522,9 @@ function MyStudentsContent() {
                         ? "Approve & Apply"
                         : isLeaderRoleTransfer
                           ? "Approve & Assign Leader"
-                          : applyPlan.isFlagCase && activeFlagCount > 0
-                            ? willClearFlags
-                              ? `Approve & clear ${flagWord(activeFlagCount)}`
-                              : `Approve, keep ${flagWord(activeFlagCount)}`
-                            : "Approve Request"}
+                          : (applyPlan.isFlagCase &&
+                              approveFlagsLabel(flagsToClearCount, activeFlagCount)) ||
+                            "Approve Request"}
                   </button>
                 </div>
               )}
@@ -3793,6 +3830,15 @@ function MyStudentsContent() {
             if (!r) return
             setSessionDetails(null)
             openRequest(r)
+          }}
+          onClearFlags={async (codes, note) => {
+            if (!detailsSession || !userId) return { ok: false, error: "Reload the page and try again." }
+            const res = await clearSessionFlags(detailsSession.id, codes, note)
+            // Refresh either way: on "already cleared" the box should show it.
+            // Requests too: each request's review shows its session's flags
+            // and flag history, and only request changes refresh that list.
+            await Promise.all([fetchStudents(userId), refreshRequests()])
+            return res
           }}
         />
       </div>
