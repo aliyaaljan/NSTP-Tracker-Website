@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDateTime } from "@/lib/time/manila"
 import { useEffect, useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import AdminProfilePill from "@/components/admin/AdminProfilePill"
@@ -39,15 +40,15 @@ const fieldStyle: React.CSSProperties = {
 }
 
 function formatDateTime(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString("en-PH", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  })
+  return (
+    manilaDateTime(iso, "en-PH", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }) || iso
+  )
 }
 
 function StatusBadge({ code, name }: { code: string; name: string }) {

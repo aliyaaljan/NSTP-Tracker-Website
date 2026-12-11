@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaToday } from "@/lib/time/manila"
 import { useState, useEffect, useRef } from "react"
 import Link from "next/link"
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react"
@@ -95,7 +96,7 @@ export default function CalendarOverview({
   onDayClick,
   onRenderedDayClick,
 }: CalendarOverviewProps) {
-  const today = new Date()
+  const today = manilaToday()
   const containerRef = useRef<HTMLDivElement>(null)
   const [isClient, setIsClient] = useState(false)
   const [currentYear, setCurrentYear] = useState(year ?? today.getFullYear())

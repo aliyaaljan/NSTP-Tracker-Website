@@ -18,7 +18,7 @@ import { IconChevronUp, IconChevronDown, IconFlag } from "@tabler/icons-react"
 import type { AttendanceHistoryRow } from "@/lib/student/attendance-history-actions"
 import type { StudentEventDetail } from "@/lib/attendance/session-detail"
 import { formatDateKeyLong } from "@/lib/student/rendered-calendar"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock } from "@/lib/time/manila"
 import {
   deviceLabel,
   isCounted,

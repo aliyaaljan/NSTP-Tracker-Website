@@ -1,5 +1,6 @@
 "use server"
 
+import { manilaDate } from "@/lib/time/manila"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 
@@ -150,7 +151,7 @@ export async function getAdviserPendingRequests(): Promise<
         // the Date column sorts by this instant, not the display text below
         createdAt: app.created_at ?? null,
         date: app.created_at
-          ? new Date(app.created_at).toLocaleDateString("en-US", {
+          ? manilaDate(app.created_at, "en-US", {
               month: "short",
               day: "numeric",
               year: "numeric",

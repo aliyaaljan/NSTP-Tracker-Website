@@ -2,7 +2,7 @@
 // Mirrors deriveApplyPlan in app/facilitator/my-students/page.tsx so an admin
 // approval has the same effect as the facilitator's (without manual time edits).
 
-import { manilaHm, manilaYmd } from "@/lib/student/time-correction"
+import { manilaHm, manilaYmd } from "@/lib/time/manila"
 
 export const LEADER_ROLE_TRANSFER_CODE = "leader role transfer"
 

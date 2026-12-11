@@ -27,8 +27,7 @@ import {
 } from "@/lib/student/flag-explain"
 import { FLAG_TONES, type FlagTone } from "@/lib/attendance/flag-tones"
 import { FlagStatusTag, ToneFlag } from "@/components/shared/attendance/FlagStatusTag"
-import { manilaDateKey } from "@/lib/student/leader/scan-history"
-import { formatDateKeyLong } from "@/lib/student/rendered-calendar"
+import { manilaLongDay } from "@/lib/time/manila"
 
 const FONT = "'Montserrat', 'Fallback Montserrat', sans-serif"
 
@@ -45,11 +44,6 @@ export function uniqueFlags<F extends Pick<StudentFlag, "code" | "message">>(fla
     seen.add(key)
     return true
   })
-}
-
-/** "Dec 10, 2026" (Asia/Manila) from an ISO timestamp. */
-function manilaDay(iso: string | null | undefined): string {
-  return formatDateKeyLong(manilaDateKey(iso))
 }
 
 // ── Flag marker ───────────────────────────────────────────────────────
@@ -215,7 +209,7 @@ function FlagExplainStatus({
     return (
       <div style={{ ...row, alignItems: "center", gap: "4px 10px" }}>
         {tagEl}
-        <span style={noteStyle}>Explanation sent {manilaDay(r.created_at)}</span>
+        <span style={noteStyle}>Explanation sent {manilaLongDay(r.created_at)}</span>
         <Link href={requestHref(r.appeal_id)} style={textLink}>
           View request →
         </Link>
@@ -224,7 +218,7 @@ function FlagExplainStatus({
   }
 
   // Declined, or approved but kept on record: either way it can be explained again.
-  const decidedOn = manilaDay(r.resolved_at ?? r.created_at)
+  const decidedOn = manilaLongDay(r.resolved_at ?? r.created_at)
   return (
     <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 4 }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 8px" }}>
@@ -386,7 +380,7 @@ export function FlagHistory({ clearances }: { clearances: StudentFlagClearance[]
               <IconFlagOff size={15} stroke={2} color={CLEARED.text} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
               <span style={{ fontSize: 12.5, fontWeight: 700, color: CLEARED.dark }}>
                 {reasons.length > 1 ? "Flags" : "Flag"} cleared{clearedBy(c.cleared_by_role)} on{" "}
-                {manilaDay(c.cleared_at)}
+                {manilaLongDay(c.cleared_at)}
               </span>
             </div>
             {reasons.length > 0 && (

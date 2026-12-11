@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaToday } from "@/lib/time/manila"
 import { useState } from "react"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 import { FONT_BODY, TYPE } from "@/lib/admin-typography"
@@ -35,7 +36,7 @@ export default function AdminCalendar({
   selectedDate: Date
   onSelectDate: (date: Date) => void
 }) {
-  const today = new Date()
+  const today = manilaToday()
   const [current, setCurrent] = useState({
     year: today.getFullYear(),
     month: today.getMonth(),

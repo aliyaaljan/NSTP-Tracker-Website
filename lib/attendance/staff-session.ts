@@ -17,7 +17,7 @@ import {
   proximityLabel,
   staffDeviceLabel,
 } from "@/lib/attendance/session-format"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock } from "@/lib/time/manila"
 
 /**
  * One session in get_my_students' `sessions` array (camelCase keys; the detail

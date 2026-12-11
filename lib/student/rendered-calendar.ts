@@ -2,7 +2,7 @@
 // Rendered days are keyed by "YYYY-MM" (not month index alone), so the same
 // month of different years never shares green days.
 
-import { manilaDateKey } from "@/lib/student/leader/scan-history"
+import { manilaDateKey } from "@/lib/time/manila"
 
 export type RenderedCalendar = {
   /** "YYYY-MM" → sorted day numbers that have counted sessions */

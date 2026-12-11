@@ -2,6 +2,7 @@
 
 "use client"
 
+import { manilaDate, manilaTime, manilaToday, manilaTodayKey } from "@/lib/time/manila"
 import { Suspense, useEffect, useState, useTransition, useRef } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
 import { Montserrat } from "next/font/google"
@@ -63,7 +64,7 @@ import {
 import LoadingPage from "@/components/shared/LoadingPage"
 import { useStudent } from "@/app/student/StudentContext"
 import { IconUpload } from "@tabler/icons-react"
-import { format, formatDate } from "date-fns"
+import { formatDate } from "date-fns"
 
 const MAX_NUM_ATTACHMENT = 1
 
@@ -168,15 +169,18 @@ function getLeaderValidUntilError(value: string, termRange: { start_date: string
   const isRealDate = !isNaN(d.getTime()) && d.getUTCFullYear() === year && d.getUTCMonth() + 1 === month && d.getUTCDate() === day
   if (!isRealDate) return "Please enter a valid date."
 
-  const today = format(new Date(), "yyyy-MM-dd")
+  const today = manilaTodayKey()
   if (value < today) return "Date can't be in the past."
 
   if (termRange) {
     if (value < termRange.start_date || value > termRange.end_date) {
       return `Date must be within the current term (${formatDate(termRange.start_date, "MMM dd, yyyy")} to ${formatDate(termRange.end_date, "MMM dd, yyyy")}).`
     }
-  } else if (year < new Date().getFullYear() || year >  new Date().getFullYear() + 1) {
-    return `Year must be between ${new Date().getFullYear()} and ${new Date().getFullYear() + 1}.`
+  } else {
+    const thisYear = manilaToday().getFullYear()
+    if (year < thisYear || year > thisYear + 1) {
+      return `Year must be between ${thisYear} and ${thisYear + 1}.`
+    }
   }
 
   return ""
@@ -889,7 +893,7 @@ function RequestsViewContent() {
     if (value.includes("T") || (value.includes("-") && value.length > 8)) {
       const d = new Date(value)
       if (!isNaN(d.getTime())) {
-        return d.toLocaleTimeString("en-US", {
+        return manilaTime(d, "en-US", {
           hour: "numeric",
           minute: "2-digit",
           hour12: true,
@@ -2645,8 +2649,8 @@ function RequestsViewContent() {
                     type="date"
                     className="input-field"
                     value={leaderValidUntil}
-                    min={new Date().toISOString().split("T")[0]}
-                    max={termRange?.end_date ?? `${new Date().getFullYear() + 1}-12-31`}
+                    min={manilaTodayKey()}
+                    max={termRange?.end_date ?? `${manilaToday().getFullYear() + 1}-12-31`}
                     onChange={(e) => {
                       const value = e.target.value
                       setLeaderValidUntil(value)
@@ -3197,8 +3201,8 @@ function RequestsViewContent() {
                     className="input-field"
                     value={editLeaderValidUntil}
                     disabled={!isEditable}
-                    min={new Date().toISOString().split("T")[0]}
-                    max={termRange?.end_date ?? `${new Date().getFullYear()}-12-31`}
+                    min={manilaTodayKey()}
+                    max={termRange?.end_date ?? `${manilaToday().getFullYear()}-12-31`}
                     onChange={(e) => {
                       const value = e.target.value
                       setEditLeaderValidUntil(value)
@@ -3633,14 +3637,11 @@ function RequestsViewContent() {
               >
                 Last edited:{" "}
                 {selectedRequest.lastEdited
-                  ? new Date(selectedRequest.lastEdited).toLocaleDateString(
-                      "en-US",
-                      {
-                        month: "short",
-                        day: "numeric",
-                        year: "numeric",
-                      }
-                    )
+                  ? manilaDate(selectedRequest.lastEdited, "en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })
                   : "Not edited yet"}
               </div>
             </div>

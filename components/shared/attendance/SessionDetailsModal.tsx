@@ -27,7 +27,7 @@ import {
   timeOutFallback,
   wasAdjusted,
 } from "@/lib/attendance/session-format"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock } from "@/lib/time/manila"
 import { formatDateKeyLong } from "@/lib/student/rendered-calendar"
 import { PIN } from "@/components/shared/attendance/PinGlyph"
 import type { SessionMapMarker } from "@/components/shared/attendance/SessionMap"

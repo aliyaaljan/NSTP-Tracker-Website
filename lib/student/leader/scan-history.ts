@@ -1,3 +1,5 @@
+import { addDaysToKey, manilaTodayKey } from "@/lib/time/manila"
+
 export type ScanStatus = "Present" | "Not Scanned"
 
 export type ScanRecord = {
@@ -11,55 +13,13 @@ export type ScanRecord = {
   status: ScanStatus
 }
 
-const manilaDateFmt = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Manila",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-})
-
-const manilaClockFmt = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Manila",
-  hour: "numeric",
-  minute: "2-digit",
-  hour12: true,
-})
-
-function safeParse(iso: string | null | undefined): Date | null {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isFinite(d.getTime()) ? d : null
-}
-
-export function manilaDateKey(iso: string | null | undefined): string {
-  const d = safeParse(iso)
-  if (!d) return "—"
-  return manilaDateFmt.format(d)
-}
-
-export function manilaClock(iso: string | null | undefined): string {
-  const d = safeParse(iso)
-  if (!d) return "—"
-  return manilaClockFmt.format(d)
-}
-
-export function todayManilaKey(): string {
-  return manilaDateFmt.format(new Date())
-}
-
 export function formatDate(dateStr: string) {
   if (!dateStr || dateStr.trim() === "") return "—"
 
-  const todayKey = todayManilaKey()
+  // "YYYY-MM-DD" Manila day keys (lib/time/manila.ts)
+  const todayKey = manilaTodayKey()
   if (dateStr === todayKey) return "Today"
-
-  const todayManila = new Date(
-    new Date().toLocaleString("en-US", { timeZone: "Asia/Manila" })
-  )
-  todayManila.setDate(todayManila.getDate() - 1)
-  const yesterdayKey = manilaDateFmt.format(todayManila)
-
-  if (dateStr === yesterdayKey) return "Yesterday"
+  if (dateStr === addDaysToKey(todayKey, -1)) return "Yesterday"
 
   const [y, m, d] = dateStr.split("-").map(Number)
   const dateObj = new Date(y, m - 1, d)

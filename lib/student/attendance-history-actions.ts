@@ -4,7 +4,8 @@ import "server-only"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { resolveActiveStudentEnrollment } from "@/lib/student/enrollment"
-import { manilaDateKey, manilaClock, formatDate } from "@/lib/student/leader/scan-history"
+import { formatDate } from "@/lib/student/leader/scan-history"
+import { manilaClock, manilaDateKey, manilaHm } from "@/lib/time/manila"
 import { toStudentFlag, type FlagReason, type StudentFlag } from "@/lib/attendance/flag-reasons"
 import { statusInfo } from "@/lib/attendance/session-format"
 import {
@@ -81,18 +82,6 @@ export type RequestSessionOption = {
   requests: ExplainRequest[]
 }
 
-function manilaTime24(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Manila",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d)
-}
-
 export async function getMySessionsForRequest(): Promise<
   | { ok: true; data: RequestSessionOption[] }
   | { ok: false; error: string }
@@ -132,8 +121,8 @@ export async function getMySessionsForRequest(): Promise<
           sessionId: s.attendance_session_id,
           dateKey: manilaDateKey(s.started_at),
           dateLabel: formatDate(manilaDateKey(s.started_at)),
-          timeIn: manilaTime24(s.started_at),
-          timeOut: manilaTime24(s.ended_at),
+          timeIn: manilaHm(s.started_at),
+          timeOut: manilaHm(s.ended_at),
           timeInLabel: manilaClock(s.started_at),
           timeOutLabel: manilaClock(s.ended_at),
           statusCode,

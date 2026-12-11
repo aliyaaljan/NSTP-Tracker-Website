@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaToday } from "@/lib/time/manila"
 import { useState } from "react"
 import AdminCalendar from "@/components/admin/AdminCalendar"
 import AdminAttendanceStrip, {
@@ -14,7 +15,7 @@ export default function AdminCalendarPanel({
   attendance: TodayAttendance
   holidayDates?: string[]
 }) {
-  const [selectedDate, setSelectedDate] = useState(() => new Date())
+  const [selectedDate, setSelectedDate] = useState(() => manilaToday())
   const noClasses = hasNoClasses(selectedDate, holidayDates)
 
   return (

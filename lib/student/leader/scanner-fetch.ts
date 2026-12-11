@@ -3,11 +3,8 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { lookupId } from "@/lib/lookups"
-import {
-  type ScanRecord,
-  manilaDateKey,
-  manilaClock,
-} from "@/lib/student/leader/scan-history"
+import type { ScanRecord } from "@/lib/student/leader/scan-history"
+import { manilaClock, manilaDateKey } from "@/lib/time/manila"
 
 export async function fetchLeaderScanHistory(): Promise<ScanRecord[]> {
   const supabase = await createSupabaseServerClient()

@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDate, manilaTime } from "@/lib/time/manila"
 import { useState, useMemo, useRef, useEffect } from "react"
 import {
   IconSearch,
@@ -646,7 +647,8 @@ export default function StudentFilesPage() {
             const dateObj = new Date(req.due_date)
             if (!isNaN(dateObj.getTime())) {
               sortDate = dateObj
-              formattedDeadline = dateObj.toLocaleDateString("en-US", {
+              // a date-only due date: midnight UTC is 8 AM the same day in Manila
+              formattedDeadline = manilaDate(dateObj, "en-US", {
                 month: "long",
                 day: "numeric",
                 year: "numeric",
@@ -669,14 +671,14 @@ export default function StudentFilesPage() {
             submittedLinks,
             reviewerComment: req.submission?.reviewer_comment,
             submissionDate: req.submission?.submitted_at
-              ? new Date(req.submission.submitted_at).toLocaleDateString("en-US", {
+              ? manilaDate(req.submission.submitted_at, "en-US", {
                   month: "short",
                   day: "numeric",
                   year: "numeric",
                 })
               : undefined,
             submissionTime: req.submission?.submitted_at
-              ? new Date(req.submission.submitted_at).toLocaleTimeString("en-US", {
+              ? manilaTime(req.submission.submitted_at, "en-US", {
                   hour: "2-digit",
                   minute: "2-digit",
                   hour12: true,
@@ -925,12 +927,12 @@ export default function StudentFilesPage() {
               }
             ]
           : selectedForm.submittedLinks || [],
-        submissionDate: now.toLocaleDateString("en-US", {
+        submissionDate: manilaDate(now, "en-US", {
           month: "short",
           day: "numeric",
           year: "numeric",
         }),
-        submissionTime: now.toLocaleTimeString("en-US", {
+        submissionTime: manilaTime(now, "en-US", {
           hour: "2-digit",
           minute: "2-digit",
           hour12: true,

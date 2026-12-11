@@ -19,7 +19,7 @@ import {
 } from "@/lib/attendance/realtime"
 import { playSuccessSound, primeAudio } from "@/lib/attendance/sounds"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
-import { manilaClock, manilaDateKey } from "@/lib/student/leader/scan-history"
+import { manilaClock, manilaDate, manilaDateKey, manilaDateTime, manilaTime } from "@/lib/time/manila"
 import { isDateKey } from "@/lib/student/rendered-calendar"
 import {
   KpiStatCard,
@@ -431,7 +431,7 @@ export default function QRGenerationPage() {
   }
 
   const timeLabel = display
-    ? new Date(display.generatedAt).toLocaleString("en-PH", {
+    ? manilaDateTime(display.generatedAt, "en-PH", {
       dateStyle: "medium",
       timeStyle: "short",
     })
@@ -458,7 +458,7 @@ export default function QRGenerationPage() {
       : undefined
 
   const formatDate = (date: Date) => {
-    return date.toLocaleDateString('en-US', {
+    return manilaDate(date, 'en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric'
@@ -466,7 +466,7 @@ export default function QRGenerationPage() {
   }
 
   const formatTime = (date: Date) => {
-    return date.toLocaleTimeString('en-US', {
+    return manilaTime(date, 'en-US', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit'

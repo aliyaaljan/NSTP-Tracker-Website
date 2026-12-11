@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaToday } from "@/lib/time/manila"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 import { TYPE } from "@/lib/admin-typography"
 
@@ -31,8 +32,7 @@ export default function RemainingDaysChart({
 }) {
   const end = parseLocalDate(endDate)
   const start = parseLocalDate(startDate)
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
+  const today = manilaToday()
 
   const totalDays = Math.max(1, daysBetween(start, end))
   const daysRemaining = Math.max(0, daysBetween(today, end))

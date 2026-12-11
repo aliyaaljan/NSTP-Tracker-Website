@@ -39,7 +39,7 @@ import {
   wasAdjusted,
 } from "@/lib/attendance/session-format"
 import { scannerLine, sessionMarkers, type StaffSession } from "@/lib/attendance/staff-session"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock } from "@/lib/time/manila"
 import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import { StaffFlagSummary, flagWord } from "@/components/shared/attendance/StaffFlagSummary"
 import {

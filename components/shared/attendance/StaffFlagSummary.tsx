@@ -19,21 +19,20 @@ import {
 } from "@/lib/student/flag-explain"
 import type { FlagTone } from "@/lib/attendance/flag-tones"
 import { FlagStatusTag, ToneFlag } from "@/components/shared/attendance/FlagStatusTag"
+import { manilaDateTime } from "@/lib/time/manila"
 
 type FlagMark = { tone: FlagTone; tag: FlagStatusTagInfo | null }
 
-const clearedAtFormat = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Manila",
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-})
-
 function formatClearedAt(iso: string): string {
-  const d = new Date(iso)
-  return Number.isFinite(d.getTime()) ? clearedAtFormat.format(d) : "—"
+  return (
+    manilaDateTime(iso, "en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }) || "—"
+  )
 }
 
 function FlagList({

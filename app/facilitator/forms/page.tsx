@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDate, manilaDateTime } from "@/lib/time/manila"
 import { useState, useRef, useEffect, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import {
@@ -1532,9 +1533,7 @@ export default function FormsPage() {
                           }}
                         >
                           {f.submission
-                            ? new Date(
-                                f.submission.submitted_at
-                              ).toLocaleDateString()
+                            ? manilaDate(f.submission.submitted_at)
                             : "—"}
                         </td>
                         <td>
@@ -1753,9 +1752,7 @@ export default function FormsPage() {
                     label="Date Submitted"
                     value={
                       selectedEntry.submission
-                        ? new Date(
-                            selectedEntry.submission.submitted_at
-                          ).toLocaleDateString()
+                        ? manilaDate(selectedEntry.submission.submitted_at)
                         : "Not yet submitted"
                     }
                   />
@@ -1780,7 +1777,7 @@ export default function FormsPage() {
                 >
                   <div style={{ fontWeight: 700, marginBottom: 4 }}>
                     {selectedEntry.status === "approved" ? "Approved" : "Rejected"}
-                    {selectedEntry.submission.reviewed_at && ` at ${new Date(selectedEntry.submission.reviewed_at).toLocaleString()}`}
+                    {selectedEntry.submission.reviewed_at && ` at ${manilaDateTime(selectedEntry.submission.reviewed_at)}`}
                   </div>
                   <div>
                     {selectedEntry.submission.reviewer_comment

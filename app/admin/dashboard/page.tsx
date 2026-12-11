@@ -1,3 +1,4 @@
+import { daysBetweenKeys, manilaTodayKey, manilaWeekStart } from "@/lib/time/manila"
 import { FONT_BODY, PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
@@ -295,14 +296,8 @@ export default async function AdminDashboardPage({
     data: { user },
   } = await supabase.auth.getUser()
 
-  const today = new Date()
-  const dayOfWeek = today.getDay()
-  const distanceToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek
-  const mondayThisWeek = new Date(
-    today.setDate(today.getDate() + distanceToMonday)
-  )
-  mondayThisWeek.setHours(0, 0, 0, 0)
-  const mondayISO = mondayThisWeek.toISOString()
+  // "This week" starts Monday 00:00 Manila (the server's clock zone is UTC)
+  const mondayISO = manilaWeekStart()
 
   // Resolve lookup IDs concurrently (distinct tables → parallel on a cold cache)
   const [
@@ -830,9 +825,8 @@ export default async function AdminDashboardPage({
   let daysLeft: number | null = null
   const deadlineTerm = displayTerm ?? activeTerm
   if (deadlineTerm?.end_date) {
-    const endDate = new Date(deadlineTerm.end_date)
-    const diffMs = endDate.getTime() - today.getTime()
-    daysLeft = Math.ceil(diffMs / (1000 * 60 * 60 * 24))
+    // calendar days from today (Manila) to the term's last day
+    daysLeft = daysBetweenKeys(manilaTodayKey(), deadlineTerm.end_date)
   }
 
   const roleData = currentUserRes?.data?.role as any

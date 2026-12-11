@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDate, manilaToday } from "@/lib/time/manila"
 import { useState, useEffect, useMemo } from "react"
 import { usePathname } from "next/navigation"
 import Sidebar from "@/components/shared/ResponsiveStudentSidebar"
@@ -32,10 +33,10 @@ export default function LeaderScannerPage() {
 
   const [scannerOpen, setScannerOpen] = useState(false)
   const [selectedWeek, setSelectedWeek] = useState<string>(() => {
-    return `week-${Math.ceil(new Date().getDate() / 7)}`
+    return `week-${Math.ceil(manilaToday().getDate() / 7)}`
   })
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    return new Date().toLocaleDateString("en-US", {
+    return manilaDate(new Date(), "en-US", {
       month: "long",
       year: "numeric",
     })
@@ -59,10 +60,10 @@ export default function LeaderScannerPage() {
 
   useEffect(() => {
     // reset back to "Today" when navigating back to page
-    const today = new Date()
+    const today = manilaToday()
     setSelectedWeek(`week-${Math.ceil(today.getDate() / 7)}`)
     setSelectedMonth(
-      today.toLocaleDateString("en-US", { month: "long", year: "numeric" })
+      manilaDate(new Date(), "en-US", { month: "long", year: "numeric" })
     )
     setStatusFilter(null)
     setResetKey((prev) => prev + 1)
@@ -258,7 +259,8 @@ export default function LeaderScannerPage() {
           .map((scan) => new Date(scan.date))
           .filter((date) => !Number.isNaN(date.getTime()))
           .map((date) =>
-            date.toLocaleDateString("en-US", {
+            // scan.date is a Manila "YYYY-MM-DD"
+            manilaDate(date, "en-US", {
               month: "long",
               year: "numeric",
             })

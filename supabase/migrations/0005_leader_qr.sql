@@ -1735,6 +1735,7 @@ $function$;
 -- `and t.is_active = true` filter that this migration never had. The guard
 -- itself was already present live; only search_path was missing there. This
 -- version keeps the live return shape/filter and pins search_path.
+-- 2026-12-11: "days left" counts from today in Manila (the DB clock zone is UTC).
 create or replace function public.get_active_sem(p_adviser_user_id uuid)
 returns table(
   section_id uuid, section_name text, sem_end_date date, remaining_days text,
@@ -1758,11 +1759,11 @@ begin
     public.class_label(s.course_code, v_adviser_name, t.school_year) as section_name,
     t.end_date as sem_end_date,
     case
-      when (t.end_date - current_date) <= 0 then 'Semester ended'
+      when (t.end_date - (now() at time zone 'Asia/Manila')::date) <= 0 then 'Semester ended'
       else
-        (t.end_date - current_date)::text ||
+        (t.end_date - (now() at time zone 'Asia/Manila')::date)::text ||
         case
-          when (t.end_date - current_date) = 1 then ' day left'
+          when (t.end_date - (now() at time zone 'Asia/Manila')::date) = 1 then ' day left'
           else ' days left'
         end
     end as remaining_days,
@@ -2592,6 +2593,8 @@ revoke execute on function public.broadcast_section_reassignment() from anon, au
 -- Group Summary page (PGRST202 function does not exist) and (b) errored on the
 -- revoke lines below. Defined here so migrations match live. Keep in sync with
 -- live; do not hand-edit the body without re-checking the live definition.
+-- 2026-12-11: "this week" (Monday 00:00 onward) and term progress use the Manila
+-- day, not the DB's UTC one.
 -- ---------------------------------------------------------------------------
 create or replace function public.get_summary(p_adviser_user_id uuid)
  returns table(id uuid, name text, "totalStudents" integer, completed integer, "inProgress" integer, "notStarted" integer, "avgHours" integer, "totalHours" integer, "completionPct" integer, "atRisk" integer, "filesSubmitted" integer, "formsCompletionRate" integer, "editRequests" integer, "gpsCompliance" integer, "avgAttendanceRate" integer, students jsonb)
@@ -2678,8 +2681,8 @@ as $function$begin
   student_weekly_scan as (
     select distinct ae.enrollment_id
     from attendance_event ae
-    where ae.effective_at >= date_trunc('week', now())
-      and ae.effective_at < date_trunc('week', now()) + interval '7 days'
+    where ae.effective_at >= (date_trunc('week', now() at time zone 'Asia/Manila') at time zone 'Asia/Manila')
+      and ae.effective_at < (date_trunc('week', now() at time zone 'Asia/Manila') at time zone 'Asia/Manila') + interval '7 days'
   ),
   group_students as (
     select
@@ -2702,7 +2705,7 @@ as $function$begin
         else 'In Progress'
       end as status,
       (
-        ((now()::date - t.start_date)::numeric / nullif((t.end_date - t.start_date), 0) * 100)
+        (((now() at time zone 'Asia/Manila')::date - t.start_date)::numeric / nullif((t.end_date - t.start_date), 0) * 100)
         - (sm.total_minutes::numeric / nullif(s.required_hour_total * 60, 0) * 100)
       ) > 20 as is_at_risk
     from student_minutes sm

@@ -4,6 +4,7 @@
 
 import type { RequestSessionOption } from "@/lib/student/attendance-history-actions"
 import { NO_FLAGS_TO_EXPLAIN, needsExplanation, sessionExplainSummary } from "@/lib/student/flag-explain"
+import { manilaHm, manilaIso, manilaYmd } from "@/lib/time/manila"
 
 // Structured payload written onto the appeal (consumed by the server actions).
 export type StructuredCorrection = {
@@ -39,41 +40,6 @@ export const SCENARIO_LABELS: Record<Exclude<TimeScenario, "">, string> = {
   missing: "Missing session (forgot to time in/out)",
   restore: "Restore an auto-timed-out (voided) session",
   flag: "Explain a flagged session",
-}
-
-// Asia/Manila is a fixed UTC+8 offset (no DST) — build an ISO instant from a
-// local date + HH:MM the student entered.
-export function manilaIso(date: string, hm: string): string | null {
-  if (!date || !hm) return null
-  const d = new Date(`${date}T${hm}:00+08:00`)
-  return Number.isFinite(d.getTime()) ? d.toISOString() : null
-}
-
-// Reverse of manilaIso — client-safe Manila formatters for pre-filling the edit
-// form from stored ISO instants (mirror server-only manilaTime24/manilaDateKey).
-export function manilaHm(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Manila",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d)
-}
-
-export function manilaYmd(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  // en-CA renders as YYYY-MM-DD, exactly what a <input type="date"> wants.
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d)
 }
 
 function matchesScenario(scenario: TimeScenario, s: RequestSessionOption): boolean {

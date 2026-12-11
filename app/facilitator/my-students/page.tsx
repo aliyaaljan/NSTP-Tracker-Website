@@ -65,6 +65,7 @@ import StaffSessionDetails from "@/components/shared/attendance/StaffSessionDeta
 import SessionRow from "@/components/facilitator/SessionRow"
 import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import { DTR_WIDTHS, dtrSize } from "@/lib/attendance/dtr-layout"
+import { manilaHm, manilaToday, manilaTodayKey, manilaYmd } from "@/lib/time/manila"
 
 // ── Data ──────────────────────────────────────────────────────────────
 type Status = "Completed" | "In Progress" | "Not Started"
@@ -137,30 +138,6 @@ interface PendingRequest {
   leaderRoleExpiresAt: string | null
 }
 
-// ISO instant -> Manila local date / 24h time (for pre-filling the correction).
-function isoToManilaDate(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d)
-}
-function isoToManilaTime(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Manila",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d)
-}
-
 function getLeaderValidUntilError(value: string, termRange: { start_date: string; end_date: string } | null, today: string): string {
   if (!value) return ""
 
@@ -182,8 +159,11 @@ function getLeaderValidUntilError(value: string, termRange: { start_date: string
     if (value < termRange.start_date || value > termRange.end_date) {
       return `Date must be within the current term (${termRange.start_date} to ${termRange.end_date}).`
     }
-  } else if (year < new Date().getFullYear() || year > new Date().getFullYear() + 6) {
-    return `Year must be between ${new Date().getFullYear()} and ${new Date().getFullYear() + 6}.`
+  } else {
+    const thisYear = manilaToday().getFullYear()
+    if (year < thisYear || year > thisYear + 6) {
+      return `Year must be between ${thisYear} and ${thisYear + 6}.`
+    }
   }
 
   return ""
@@ -222,10 +202,10 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
       isFlagCase: false,
       action: "add",
       date:
-        isoToManilaDate(r.requestedTimeIn) ||
-        isoToManilaDate(r.requestedTimeOut),
-      timeIn: isoToManilaTime(r.requestedTimeIn),
-      timeOut: isoToManilaTime(r.requestedTimeOut),
+        manilaYmd(r.requestedTimeIn) ||
+        manilaYmd(r.requestedTimeOut),
+      timeIn: manilaHm(r.requestedTimeIn),
+      timeOut: manilaHm(r.requestedTimeOut),
       timeInLocked: false,
       summary: "Add a new session for this student.",
     }
@@ -249,11 +229,11 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
       isTimeRequest: true,
       isFlagCase: false,
       action: "restore",
-      date: isoToManilaDate(r.session.startedAt),
-      timeIn: isoToManilaTime(r.session.startedAt),
+      date: manilaYmd(r.session.startedAt),
+      timeIn: manilaHm(r.session.startedAt),
       timeOut:
-        isoToManilaTime(r.requestedTimeOut) ||
-        isoToManilaTime(r.session.endedAt),
+        manilaHm(r.requestedTimeOut) ||
+        manilaHm(r.session.endedAt),
       timeInLocked: true,
       summary: "Restore this auto-timed-out session with the correct time-out.",
     }
@@ -263,14 +243,14 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
     isFlagCase: false,
     action: "edit",
     date:
-      isoToManilaDate(r.session?.startedAt) ||
-      isoToManilaDate(r.requestedTimeIn),
+      manilaYmd(r.session?.startedAt) ||
+      manilaYmd(r.requestedTimeIn),
     timeIn:
-      isoToManilaTime(r.requestedTimeIn) ||
-      isoToManilaTime(r.session?.startedAt),
+      manilaHm(r.requestedTimeIn) ||
+      manilaHm(r.session?.startedAt),
     timeOut:
-      isoToManilaTime(r.requestedTimeOut) ||
-      isoToManilaTime(r.session?.endedAt),
+      manilaHm(r.requestedTimeOut) ||
+      manilaHm(r.session?.endedAt),
     timeInLocked: false,
     summary: "Correct the recorded time on this session.",
   }
@@ -625,7 +605,7 @@ function MyStudentsContent() {
   const supabase = createClient()
   const searchParams = useSearchParams()
 
-  const today = format(new Date(), "yyyy-MM-dd")
+  const today = manilaTodayKey()
 
   const [userId, setUserId] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -1687,7 +1667,7 @@ function MyStudentsContent() {
         if (!Number.isNaN(parsed)) termYear = parsed
       }
     }
-    const yearRange = termYear ? `${termYear - 1}-${termYear}` : `${new Date().getFullYear() - 1}-${new Date().getFullYear()}` // fallback
+    const yearRange = termYear ? `${termYear - 1}-${termYear}` : `${manilaToday().getFullYear() - 1}-${manilaToday().getFullYear()}` // fallback
 
     const link = document.createElement("a")
     link.href = url

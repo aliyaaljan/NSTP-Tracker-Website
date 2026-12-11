@@ -22,30 +22,13 @@ import {
 import { FlagStatusTag, ToneFlag } from "@/components/shared/attendance/FlagStatusTag"
 import { uniqueFlags } from "@/components/shared/attendance/SessionFlags"
 import { FLAG_TONES } from "@/lib/attendance/flag-tones"
+import { manilaShortDay } from "@/lib/time/manila"
 
 const MAROON = "#7B1D1D"
 const GREEN = "#1A3C2D"
 const INK = FLAG_TONES.flagged.dark
 const BODY = "#5C4A2A"
 const MUTED = "#6B7280"
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-/** "Dec 10" (Asia/Manila). */
-function shortManilaDay(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  const [y, m, day] = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(d)
-    .split("-")
-  return y ? `${MONTHS[Number(m) - 1]} ${Number(day)}` : ""
-}
 
 const linkButton: React.CSSProperties = {
   background: "none",
@@ -75,10 +58,10 @@ function StatusLine({ entry, onOpenRequest }: { entry: FlagExplainEntry; onOpenR
   const tag = flagStatusTag(entry, "student")
   if (!r || !tag) return null
 
-  const decidedOn = shortManilaDay(r.resolved_at ?? r.created_at)
+  const decidedOn = manilaShortDay(r.resolved_at ?? r.created_at)
   const text =
     entry.status === "pending"
-      ? `Already sent ${shortManilaDay(r.created_at)}`
+      ? `Already sent ${manilaShortDay(r.created_at)}`
       : entry.status === "approved_kept"
       ? `Reviewed ${decidedOn} and kept on record. You can explain it again.`
       : `Declined ${decidedOn}. You can explain it again.`

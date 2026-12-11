@@ -1,5 +1,6 @@
 "use server"
 
+import { manilaDate } from "@/lib/time/manila"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { lookupId } from "@/lib/lookups"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
@@ -121,15 +122,13 @@ export async function getStudentRequests(
         note: app.resolution_note
           ? `Adviser's Note: ${app.resolution_note}`
           : `Adviser's Note: ${uiStatus}`,
-        date: new Date(app.created_at).toLocaleDateString("en-US", {
+        date: manilaDate(app.created_at, "en-US", {
           month: "long",
           day: "numeric",
           year: "numeric",
         }),
-        lastEdited:
-          app.updated_at !== app.created_at
-            ? new Date(app.updated_at).toLocaleString()
-            : null,
+        // ISO; the request view shows it as a Manila date
+        lastEdited: app.updated_at !== app.created_at ? app.updated_at : null,
         attachments: app.appeal_attachment ?? [],
         attendanceSessionId: app.attendance_session_id ?? null,
         requestedTimeIn: app.requested_time_in ?? null,

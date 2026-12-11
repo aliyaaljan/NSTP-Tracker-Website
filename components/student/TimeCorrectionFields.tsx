@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaTodayKey } from "@/lib/time/manila"
 import { useId } from "react"
 import Link from "next/link"
 import {
@@ -299,7 +300,7 @@ export default function TimeCorrectionFields({
           <input
             type="date"
             value={value.date}
-            max={new Date().toISOString().slice(0, 10)}
+            max={manilaTodayKey()}
             onChange={(e) => set({ date: e.target.value })}
             style={inputStyle}
           />

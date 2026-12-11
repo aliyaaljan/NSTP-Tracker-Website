@@ -5,7 +5,20 @@
  * `lib/admin/audit-log-actions.ts`. The UI reads `AuditLogPageData` only.
  * Query `audit_log_readable` (not raw `audit_log`) for human-readable summaries.
  * Replace `filterAuditLogRows()` with SQL filters when the list grows large.
+ *
+ * Dates and times are Manila time (lib/time/manila.ts): this also runs on the
+ * server (audit page, admin dashboard, export route), whose clock zone is UTC.
  */
+
+import {
+  addDaysToKey,
+  manilaDate,
+  manilaDateTime,
+  manilaDayStart,
+  manilaTime,
+  manilaTodayKey,
+  manilaYmd,
+} from "@/lib/time/manila"
 
 export type AuditLogAction = "INSERT" | "UPDATE" | "DELETE"
 export type AuditLogDateRange = "7d" | "30d" | "90d" | "all"
@@ -149,10 +162,8 @@ export function parseAuditLogQuery(params: {
 export function auditLogRangeStart(range: AuditLogDateRange): string | null {
   if (range === "all") return null
   const days = range === "7d" ? 7 : range === "30d" ? 30 : 90
-  const start = new Date()
-  start.setDate(start.getDate() - days)
-  start.setHours(0, 0, 0, 0)
-  return start.toISOString()
+  // midnight Manila, `days` days before today in Manila
+  return manilaDayStart(addDaysToKey(manilaTodayKey(), -days))
 }
 
 function actionVerb(action: AuditLogAction): string {
@@ -290,30 +301,20 @@ export function paginateAuditLogRows(
 
 /** Formats a timestamp for the audit log list (e.g. "Today at 2:34 PM"). */
 export function formatAuditLogTimestamp(iso: string): string {
-  const date = new Date(iso)
-  const now = new Date()
-  const isToday =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate()
+  const day = manilaYmd(iso)
+  if (!day) return "—"
+  const today = manilaTodayKey()
 
-  const yesterday = new Date(now)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const isYesterday =
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate()
-
-  const time = date.toLocaleTimeString(undefined, {
+  const time = manilaTime(iso, undefined, {
     hour: "numeric",
     minute: "2-digit",
   })
 
-  if (isToday) return `Today at ${time}`
-  if (isYesterday) return `Yesterday at ${time}`
+  if (day === today) return `Today at ${time}`
+  if (day === addDaysToKey(today, -1)) return `Yesterday at ${time}`
 
   return (
-    date.toLocaleDateString(undefined, {
+    manilaDate(iso, undefined, {
       month: "long",
       day: "numeric",
       year: "numeric",
@@ -384,20 +385,13 @@ export function sanitizeLogSummary(payload: SanitizePayload): string {
           field.includes("time") ||
           field.includes("date")
         ) {
-          const formatTimeStr = (iso: string) => {
-            try {
-              const dateObj = new Date(iso)
-              if (isNaN(dateObj.getTime())) return iso
-              return dateObj.toLocaleString("en-US", {
-                month: "short",
-                day: "numeric",
-                hour: "numeric",
-                minute: "2-digit",
-              })
-            } catch {
-              return iso
-            }
-          }
+          const formatTimeStr = (iso: string) =>
+            manilaDateTime(iso, "en-US", {
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            }) || iso
           if (rawOld) oldVal = formatTimeStr(rawOld)
           if (rawNew) newVal = formatTimeStr(rawNew)
         }
