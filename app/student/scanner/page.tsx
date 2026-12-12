@@ -1,15 +1,19 @@
 "use client"
 
-import { useState, useEffect, useMemo } from "react"
+import { manilaDate, manilaToday } from "@/lib/time/manila"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { usePathname } from "next/navigation"
 import Sidebar from "@/components/shared/ResponsiveStudentSidebar"
 import { QrScanner } from "@/components/shared/QrScanner"
 import { fetchLeaderScanHistory } from "@/lib/student/leader/scanner-fetch"
 import {
+  type RosterEntry,
   type ScanRecord,
   groupByMonth,
   groupByDate,
   filterScansByMonthAndWeek,
+  notScannedNames,
+  scanStats,
 } from "@/lib/student/leader/scan-history"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
 import { getInitials } from "@/lib/student/dashboard-view"
@@ -32,10 +36,10 @@ export default function LeaderScannerPage() {
 
   const [scannerOpen, setScannerOpen] = useState(false)
   const [selectedWeek, setSelectedWeek] = useState<string>(() => {
-    return `week-${Math.ceil(new Date().getDate() / 7)}`
+    return `week-${Math.ceil(manilaToday().getDate() / 7)}`
   })
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    return new Date().toLocaleDateString("en-US", {
+    return manilaDate(new Date(), "en-US", {
       month: "long",
       year: "numeric",
     })
@@ -43,7 +47,9 @@ export default function LeaderScannerPage() {
   const [shouldAutoSelect, setShouldAutoSelect] = useState(true)
   const [scans, setScans] = useState<ScanRecord[]>([])
   const [isLoading, setIsLoading] = useState(true)
-  const [classRoster, setClassRoster] = useState<string[]>([])
+  const [classRoster, setClassRoster] = useState<RosterEntry[]>([])
+  // The leader's own enrollment, so they're left out of Not Scanned.
+  const [myEnrollmentId, setMyEnrollmentId] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<
     "present" | "not-scanned" | null
   >(null)
@@ -59,10 +65,10 @@ export default function LeaderScannerPage() {
 
   useEffect(() => {
     // reset back to "Today" when navigating back to page
-    const today = new Date()
+    const today = manilaToday()
     setSelectedWeek(`week-${Math.ceil(today.getDate() / 7)}`)
     setSelectedMonth(
-      today.toLocaleDateString("en-US", { month: "long", year: "numeric" })
+      manilaDate(new Date(), "en-US", { month: "long", year: "numeric" })
     )
     setStatusFilter(null)
     setResetKey((prev) => prev + 1)
@@ -78,6 +84,7 @@ export default function LeaderScannerPage() {
         section: res.data.sectionName ?? "",
         avatarUrl: res.data.avatarUrl ?? null,
       })
+      setMyEnrollmentId(res.data.enrollmentId ?? null)
       setLoading(false)
     })
     return () => {
@@ -85,35 +92,44 @@ export default function LeaderScannerPage() {
     }
   }, [])
 
+  const loadSeq = useRef(0)
+
   const loadDatabaseScans = async () => {
+    const seq = ++loadSeq.current
     setIsLoading(true)
 
-    // fetch scan history for logs
+    // scan history for the log
     const dbScans = await fetchLeaderScanHistory()
-    setScans(dbScans)
 
-    // fetch actual enrolled class roster for specific leader
+    // the leader's class roster (enrollment id + name)
     const supabase = createClient()
-    const { data: rosterData } = await supabase.rpc(
-      "get_leader_section_dashboard"
+    const { data: rosterData } = await supabase.rpc("get_leader_section_dashboard")
+
+    if (seq !== loadSeq.current) return // a newer load is running; keep its result
+
+    setScans(dbScans)
+    const row = rosterData?.[0]
+    setClassRoster(
+      ((row?.students as any[]) ?? [])
+        .map((s: any) => ({ enrollmentId: String(s.enrollment_id ?? ""), name: String(s.name ?? "") }))
+        .filter((s) => s.name)
     )
-
-    if (rosterData && rosterData.length > 0) {
-      const row = rosterData[0]
-      // extract only student names
-      const studentNames = ((row.students as any[]) ?? [])
-        .map((s: any) => s.name ?? "")
-        .filter(Boolean)
-
-      setClassRoster(studentNames)
-    } else {
-      setClassRoster([])
-    }
     setIsLoading(false)
   }
 
   useEffect(() => {
     loadDatabaseScans()
+  }, [])
+
+  // Peers time out on their own phones. Reload when the leader comes back to
+  // this page (tab switch, phone unlock) so those rows move from In progress
+  // to Present without a manual reload.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") loadDatabaseScans()
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => document.removeEventListener("visibilitychange", onVisible)
   }, [])
 
   /*
@@ -219,22 +235,14 @@ export default function LeaderScannerPage() {
     selectedWeek
   )
 
-  // calculations
+  // Present / Avg Hours count finished sessions only (the Present badge);
+  // In progress and Voided scans are listed but never counted.
   const totalScans = baseFilteredScans.length
-  const presentCount = baseFilteredScans.filter(
-    (s) => s.status === "Present"
-  ).length
-  const totalHours = baseFilteredScans.reduce(
-    (sum, s) => sum + (Number(s.hours) || 0),
-    0
-  )
+  const { presentCount, averageHours } = scanStats(baseFilteredScans)
 
-  // avg hours stat card
-  const averageHours = presentCount > 0 ? totalHours / presentCount : 0
-
-  const scannedNames = new Set(baseFilteredScans.map((s) => s.name))
-  const notScannedNames = classRoster.filter((name) => !scannedNames.has(name))
-  const notScannedCount = notScannedNames.length
+  // Roster students not scanned in this period, minus the leader.
+  const notScannedList = notScannedNames(classRoster, baseFilteredScans, myEnrollmentId)
+  const notScannedCount = notScannedList.length
 
   let filteredScans = baseFilteredScans
   if (statusFilter) {
@@ -258,7 +266,8 @@ export default function LeaderScannerPage() {
           .map((scan) => new Date(scan.date))
           .filter((date) => !Number.isNaN(date.getTime()))
           .map((date) =>
-            date.toLocaleDateString("en-US", {
+            // scan.date is a Manila "YYYY-MM-DD"
+            manilaDate(date, "en-US", {
               month: "long",
               year: "numeric",
             })
@@ -342,7 +351,7 @@ export default function LeaderScannerPage() {
           groupedByDate={groupedByDateData}
           selectedWeek={selectedWeek}
           notScannedNames={
-            statusFilter === "not-scanned" ? notScannedNames : []
+            statusFilter === "not-scanned" ? notScannedList : []
           }
         />
 

@@ -7,6 +7,7 @@ import { resolveActiveStudentEnrollment } from "@/lib/student/enrollment"
 import { lookupId } from "@/lib/lookups"
 import { getInitials } from "@/lib/student/dashboard-view"
 import { extractNstpType } from "@/lib/shared/class-label"
+import { buildRenderedCalendar } from "@/lib/student/rendered-calendar"
 
 export type StudentDashboardData = {
   enrollmentId: string | null
@@ -21,8 +22,10 @@ export type StudentDashboardData = {
   termEndDate: string | null
   requiredHours: number
   hoursRendered: number
-  renderedDaysByMonth: Record<number, number[]>
-  renderedTimeByMonth: Record<number, Record<number, string>>
+  /** "YYYY-MM" → sorted days with counted sessions (calendar green days) */
+  renderedDaysByYearMonth: Record<string, number[]>
+  /** "YYYY-MM" → day → rendered time, e.g. "1h 5m" */
+  renderedTimeByYearMonth: Record<string, Record<number, string>>
   classmateCount: number
   classmateInitials: string[]
   classmates: { initials: string; avatarUrl: string | null }[]
@@ -35,27 +38,6 @@ export type StudentDashboardData = {
 type ActionResult =
   | { ok: true; data: StudentDashboardData }
   | { ok: false; error: string }
-
-function formatMinutes(totalMin: number): string {
-  const h = Math.floor(totalMin / 60)
-  const m = totalMin % 60
-  return m > 0 ? `${h}h ${m}m` : `${h}h 0m`
-}
-
-const MANILA_FORMAT = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Manila",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-})
-
-function manilaMonthDay(iso: string): { month: number; day: number } | null {
-  const parts = MANILA_FORMAT.formatToParts(new Date(iso))
-  const month = Number(parts.find((p) => p.type === "month")?.value)
-  const day = Number(parts.find((p) => p.type === "day")?.value)
-  if (!Number.isFinite(month) || !Number.isFinite(day)) return null
-  return { month: month - 1, day } // month index 0-11
-}
 
 function emptyDashboard(
   fullName: string,
@@ -76,8 +58,8 @@ function emptyDashboard(
     termEndDate: null,
     requiredHours: 60,
     hoursRendered: 0,
-    renderedDaysByMonth: {},
-    renderedTimeByMonth: {},
+    renderedDaysByYearMonth: {},
+    renderedTimeByYearMonth: {},
     classmateCount: 0,
     classmateInitials: [],
     classmates: [],
@@ -180,38 +162,12 @@ export async function getStudentDashboard(): Promise<ActionResult> {
         countedStatuses.map((s) => s.attendance_session_status_id)
       )
 
-    let totalMinutes = 0
-    const daysByMonth: Record<number, Set<number>> = {}
-    const minutesByMonthDay: Record<number, Record<number, number>> = {}
-
-    for (const s of sessions ?? []) {
-      const dur = s.duration_minute ?? 0
-      totalMinutes += dur
-
-      const md = manilaMonthDay(s.started_at)
-      if (!md) continue
-      const { month, day } = md
-
-      if (!daysByMonth[month]) daysByMonth[month] = new Set()
-      daysByMonth[month].add(day)
-
-      if (!minutesByMonthDay[month]) minutesByMonthDay[month] = {}
-      minutesByMonthDay[month][day] =
-        (minutesByMonthDay[month][day] ?? 0) + dur
-    }
-
-    const renderedDaysByMonth: Record<number, number[]> = {}
-    for (const [m, days] of Object.entries(daysByMonth)) {
-      renderedDaysByMonth[Number(m)] = [...days].sort((a, b) => a - b)
-    }
-
-    const renderedTimeByMonth: Record<number, Record<number, string>> = {}
-    for (const [m, days] of Object.entries(minutesByMonthDay)) {
-      renderedTimeByMonth[Number(m)] = {}
-      for (const [d, mins] of Object.entries(days)) {
-        renderedTimeByMonth[Number(m)][Number(d)] = formatMinutes(mins)
-      }
-    }
+    const totalMinutes = (sessions ?? []).reduce(
+      (sum, s) => sum + (s.duration_minute ?? 0),
+      0
+    )
+    // Calendar green days, keyed "YYYY-MM" so different years never collide.
+    const calendar = buildRenderedCalendar(sessions ?? [])
 
     return {
       ok: true,
@@ -228,8 +184,8 @@ export async function getStudentDashboard(): Promise<ActionResult> {
         termEndDate: primary.termEndDate,
         requiredHours: primary.section.required_hour_total ?? 60,
         hoursRendered: Math.floor(totalMinutes / 60),
-        renderedDaysByMonth,
-        renderedTimeByMonth,
+        renderedDaysByYearMonth: calendar.daysByYearMonth,
+        renderedTimeByYearMonth: calendar.timeByYearMonth,
         classmateCount,
         classmateInitials,
         classmates: classmateRows,

@@ -96,6 +96,551 @@ revoke execute on function public.haversine_m(numeric,numeric,numeric,numeric) f
 revoke execute on function public.haversine_m(numeric,numeric,numeric,numeric) from anon;
 grant  execute on function public.haversine_m(numeric,numeric,numeric,numeric) to authenticated;
 
+-- site_proximity — is a GPS point at the student's site, and if not, how far off?
+-- Shared by the attendance RPCs' off-site checks and by attendance_session_details()
+-- for display, so "On site" / "~X m away from {site}" is computed once, the same
+-- way, everywhere.
+--
+-- Which site the point is judged against (user decision, 2026-12-10):
+--   • The enrollment has an assigned site (enrollment.assigned_geofence_id, active
+--     and in the enrollment's class) → ONLY that site counts. Standing inside a
+--     different site of the same class is off-site; at_other_site_label names it.
+--   • No assigned site → any active site of the class counts. When off all of
+--     them, the site whose EDGE is nearest is named (that's the distance shown).
+--
+--   on_site             — inside the judged site's radius (dist <= radius_meter, as R5)
+--   distance_outside_m  — 0 when on site; otherwise (center distance − radius) to the
+--                         judged site's edge, rounded to 10 m, minimum 10 (so an
+--                         off-site point never reads "~0 m away")
+--   site_id, site_label — the judged site: the assigned site; or, with no assignment,
+--                         the site the point is in (nearest center) / nearest edge
+--   basis               — 'assigned' or 'class' (which rule above applied)
+--   at_other_site_label — basis 'assigned' and off site, but inside another active
+--                         site of the class (nearest center) → its label; else null
+--   site_count          — number of active class sites; 0 → no judgment (every
+--                         other key is null)
+--
+-- Returns NULL when lat or lng is null (no GPS → nothing to judge).
+create or replace function public.site_proximity(
+  p_enrollment_id uuid, p_lat numeric, p_lng numeric
+) returns jsonb
+language sql stable
+set search_path = public, pg_temp as $$
+  with g as (
+    select sg.section_geofence_id,
+           coalesce(sg.label, 'site') as label,
+           sg.radius_meter,
+           d.dist_m,
+           coalesce(d.dist_m <= sg.radius_meter, false)                   as inside,
+           coalesce(sg.section_geofence_id = e.assigned_geofence_id, false) as is_assigned
+    from   public.enrollment e
+    join   public.section_geofence sg on sg.section_id = e.section_id and sg.is_active
+    cross join lateral (
+      select public.haversine_m(sg.center_latitude, sg.center_longitude, p_lat, p_lng) as dist_m
+    ) d
+    where  e.enrollment_id = p_enrollment_id
+  ),
+  judged as (
+    -- The assigned site if there is one; otherwise the site the point is in
+    -- (nearest center), else the site with the nearest edge.
+    select *
+    from   g
+    order by is_assigned desc,
+             inside desc,
+             case when inside then dist_m else dist_m - radius_meter end,
+             section_geofence_id
+    limit 1
+  )
+  select case
+    when p_lat is null or p_lng is null then null
+    when not exists (select 1 from g) then jsonb_build_object(
+      'on_site',             null,
+      'distance_outside_m',  null,
+      'site_id',             null,
+      'site_label',          null,
+      'basis',               null,
+      'at_other_site_label', null,
+      'site_count',          0)
+    else (
+      select jsonb_build_object(
+        'on_site',             j.inside,
+        'distance_outside_m',  case when j.inside then 0
+                                    else greatest(10, round((j.dist_m - j.radius_meter) / 10) * 10)::int
+                               end,
+        'site_id',             j.section_geofence_id,
+        'site_label',          j.label,
+        'basis',               case when j.is_assigned then 'assigned' else 'class' end,
+        'at_other_site_label', case when j.is_assigned and not j.inside then (
+                                 select o.label from g o
+                                 where  o.inside and not o.is_assigned
+                                 order by o.dist_m, o.section_geofence_id
+                                 limit 1)
+                               end,
+        'site_count',          (select count(*) from g))
+      from judged j
+    )
+  end;
+$$;
+
+revoke execute on function public.site_proximity(uuid, numeric, numeric) from public;
+revoke execute on function public.site_proximity(uuid, numeric, numeric) from anon;
+revoke execute on function public.site_proximity(uuid, numeric, numeric) from authenticated;
+
+-- offsite_flag_reason — the flag_reasons entry for an off-site time-in / time-out,
+-- built in one place for record_attendance_scan, record_leader_time_in and
+-- record_self_time_out (Business Rule #2: advisory only, never blocks).
+--
+--   p_event — 'time_in' or 'time_out' → code offsite_time_in / offsite_time_out
+--   p_prox  — a site_proximity() result for the GPS point being judged
+--   p_at    — the reason's ISO timestamp (the RPCs' v_at)
+--
+-- Returns NULL when there's nothing to flag: on site, no GPS (p_prox NULL), or a
+-- class with no sites (on_site NULL). Otherwise {code, message, at, meta}, with
+-- meta = the full site_proximity result. Messages (confirmed by Charles 2026-12-10):
+--   "Timed in ~750 m away from UP Baguio Social Hall."
+--   "Timed in at UP Baguio Main Campus, ~390 m from assigned site UP Baguio Social Hall."
+create or replace function public.offsite_flag_reason(
+  p_event text, p_prox jsonb, p_at text
+) returns jsonb
+language sql immutable
+set search_path = public, pg_temp as $$
+  select case
+    when p_event not in ('time_in', 'time_out')
+         or p_prox is null
+         or coalesce((p_prox->>'on_site')::boolean, true)
+      then null
+    else jsonb_build_object(
+      'code',    'offsite_' || p_event,
+      'message', case p_event when 'time_in' then 'Timed in' else 'Timed out' end
+                 || case when p_prox->>'at_other_site_label' is not null
+                         then ' at ' || (p_prox->>'at_other_site_label')
+                              || ', ~' || (p_prox->>'distance_outside_m')
+                              || ' m from assigned site ' || (p_prox->>'site_label') || '.'
+                         else ' ~' || (p_prox->>'distance_outside_m')
+                              || ' m away from ' || (p_prox->>'site_label') || '.'
+                    end,
+      'at',      p_at,
+      'meta',    p_prox)
+  end;
+$$;
+
+revoke execute on function public.offsite_flag_reason(text, jsonb, text) from public;
+revoke execute on function public.offsite_flag_reason(text, jsonb, text) from anon;
+revoke execute on function public.offsite_flag_reason(text, jsonb, text) from authenticated;
+
+-- ============================================================
+-- attendance_flag_clearance — history of cleared session flags
+-- (Concern 1, Step 8a). Clearing flags removes them from
+-- attendance_session.flag_reasons; this table keeps what was cleared, by whom,
+-- when, why (note) and for which request (appeal_id), so the student, the
+-- facilitator and the admin can still see it. One row per clear; a session
+-- flagged → cleared → flagged again → cleared has two rows, and so does a
+-- session whose flags were cleared one at a time (Step 11a).
+--
+-- Append-only: rows are never edited. The one allowed UPDATE is the FK's own
+-- "on delete set null" when the linked request is deleted. Deletes happen only
+-- through the cascade from attendance_session (dev teardown).
+--
+-- Written only by clear_session_flag_codes() (service role; clear_session_flags()
+-- is its clear-all wrapper). Readable through RLS by
+-- the session's facilitator and admins only — cleared_flag_reasons hold staff
+-- text and meta (device ids, IPs); students get student wording through server
+-- actions (attendance_session_details → toStudentView in TS).
+-- ============================================================
+create table if not exists public.attendance_flag_clearance (
+  attendance_flag_clearance_id uuid primary key default gen_random_uuid(),
+  attendance_session_id        uuid not null
+                               references public.attendance_session(attendance_session_id) on delete cascade,
+  cleared_flag_reasons         jsonb not null,  -- the flag_reasons entries this clear removed (all, or the chosen codes)
+  note                         text,            -- why it was cleared (the request's resolution note, or a direct note)
+  appeal_id                    uuid references public.appeal(appeal_id) on delete set null,
+  cleared_by_user_id           uuid not null references public.app_user(app_user_id),
+  cleared_at                   timestamptz not null default now(),
+  constraint attendance_flag_clearance_reasons_nonempty
+    check (case when jsonb_typeof(cleared_flag_reasons) = 'array'
+                then jsonb_array_length(cleared_flag_reasons) > 0
+                else false end)
+);
+
+create index if not exists attendance_flag_clearance_session_idx
+  on public.attendance_flag_clearance(attendance_session_id, cleared_at);
+create index if not exists attendance_flag_clearance_appeal_idx
+  on public.attendance_flag_clearance(appeal_id);
+create index if not exists attendance_flag_clearance_cleared_by_idx
+  on public.attendance_flag_clearance(cleared_by_user_id);
+
+create or replace function public.block_attendance_flag_clearance_update()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  -- The FK's "on delete set null" (linked request deleted) is the only allowed change.
+  if new.appeal_id is null
+     and (to_jsonb(old) - 'appeal_id') = (to_jsonb(new) - 'appeal_id') then
+    return new;
+  end if;
+  raise exception 'attendance_flag_clearance is append-only; clear again to add a new row';
+end;
+$$;
+
+drop trigger if exists attendance_flag_clearance_no_update on public.attendance_flag_clearance;
+create trigger attendance_flag_clearance_no_update
+  before update on public.attendance_flag_clearance
+  for each row execute function public.block_attendance_flag_clearance_update();
+
+alter table public.attendance_flag_clearance enable row level security;
+
+drop policy if exists attendance_flag_clearance_read on public.attendance_flag_clearance;
+create policy attendance_flag_clearance_read on public.attendance_flag_clearance
+  for select to authenticated
+  using (exists (
+    select 1 from public.attendance_session a
+    where a.attendance_session_id = attendance_flag_clearance.attendance_session_id
+      and public.app_advises_enrollment(a.enrollment_id)
+  ));
+
+-- No client writes (RLS has no write policy either; this also covers TRUNCATE,
+-- which RLS does not).
+revoke insert, update, delete, truncate on public.attendance_flag_clearance from anon, authenticated;
+
+-- clear_session_flag_codes — clears some or all of a session's flags and
+-- records the cleared ones in attendance_flag_clearance, in one transaction
+-- (Concern 1, Step 11a). Returns the new history row's id, or null when none of
+-- the session's flags matched (nothing to clear).
+--   p_cleared_by — the facilitator/admin doing it (the caller checks they may)
+--   p_codes      — the flag codes to clear (every flag with that code goes);
+--                  null = all flags
+--   p_note       — why; blank becomes null
+--   p_appeal_id  — the request this approves, if any; must belong to the
+--                  session's enrollment
+-- Flags not cleared stay on the session, and is_flagged stays true while any
+-- remain (keeps the is_flagged = (flag_reasons non-empty) CHECK).
+-- Service role only: callers authorize first (assertAdvisesAppeal /
+-- clearSessionFlags in TS).
+create or replace function public.clear_session_flag_codes(
+  p_session_id uuid,
+  p_cleared_by uuid,
+  p_codes      text[],
+  p_note       text default null,
+  p_appeal_id  uuid default null
+)
+returns uuid
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+  v_reasons    jsonb;
+  v_enrollment uuid;
+  v_cleared    jsonb;
+  v_remaining  jsonb;
+  v_id         uuid;
+begin
+  -- Lock the row so a flag added by a concurrent time-out is not lost.
+  select a.flag_reasons, a.enrollment_id
+    into v_reasons, v_enrollment
+  from public.attendance_session a
+  where a.attendance_session_id = p_session_id
+  for update;
+
+  if not found then
+    raise exception 'attendance session % not found', p_session_id;
+  end if;
+
+  if p_appeal_id is not null and not exists (
+    select 1 from public.appeal ap
+    where ap.appeal_id = p_appeal_id and ap.enrollment_id = v_enrollment
+  ) then
+    raise exception 'request % is not about this student''s attendance', p_appeal_id;
+  end if;
+
+  if jsonb_typeof(v_reasons) is distinct from 'array' or jsonb_array_length(v_reasons) = 0 then
+    return null;
+  end if;
+
+  -- Split the flags, keeping their order: the ones to clear and the ones to keep.
+  select coalesce(jsonb_agg(r.value order by r.ord) filter (where r.hit), '[]'::jsonb),
+         coalesce(jsonb_agg(r.value order by r.ord) filter (where not r.hit), '[]'::jsonb)
+    into v_cleared, v_remaining
+  from (
+    select x.value, x.ord,
+           (p_codes is null or coalesce(x.value->>'code' = any(p_codes), false)) as hit
+    from jsonb_array_elements(v_reasons) with ordinality as x(value, ord)
+  ) r;
+
+  if jsonb_array_length(v_cleared) = 0 then
+    return null;
+  end if;
+
+  insert into public.attendance_flag_clearance
+    (attendance_session_id, cleared_flag_reasons, note, appeal_id, cleared_by_user_id)
+  values
+    (p_session_id, v_cleared, nullif(btrim(p_note), ''), p_appeal_id, p_cleared_by)
+  returning attendance_flag_clearance_id into v_id;
+
+  update public.attendance_session
+     set is_flagged   = jsonb_array_length(v_remaining) > 0,
+         flag_reasons = v_remaining
+   where attendance_session_id = p_session_id;
+
+  return v_id;
+end;
+$$;
+
+revoke execute on function public.clear_session_flag_codes(uuid, uuid, text[], text, uuid) from public;
+revoke execute on function public.clear_session_flag_codes(uuid, uuid, text[], text, uuid) from anon;
+revoke execute on function public.clear_session_flag_codes(uuid, uuid, text[], text, uuid) from authenticated;
+
+-- clear_session_flags — clears ALL of a session's flags. Kept (same signature)
+-- for callers from before Step 11a; it is clear_session_flag_codes with every
+-- code. Returns the history row's id, or null when there were no flags.
+-- Service role only.
+create or replace function public.clear_session_flags(
+  p_session_id uuid,
+  p_cleared_by uuid,
+  p_note       text default null,
+  p_appeal_id  uuid default null
+)
+returns uuid
+language sql
+set search_path = public, pg_temp
+as $$
+  select public.clear_session_flag_codes(p_session_id, p_cleared_by, null, p_note, p_appeal_id);
+$$;
+
+revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from public;
+revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from anon;
+revoke execute on function public.clear_session_flags(uuid, uuid, text, uuid) from authenticated;
+
+-- attendance_session_details — every session of one enrollment, with the full
+-- time-in / time-out picture, as a jsonb array ordered by started_at. The single
+-- source the facilitator, student and admin session views are built from.
+--
+-- Unfiltered staff data (device ids, IPs, flag meta, scanner details): callers
+-- that serve students MUST strip it first (toStudentView in TS). Hence no grant
+-- to anon/authenticated — only the service role and security-definer RPCs call it.
+--
+-- Per session:
+--   session_id, date (Asia/Manila YYYY-MM-DD), started_at, ended_at,
+--   duration_minute, hours, status (code), status_id, is_flagged, flag_reasons,
+--   void_reason, resolution_note, time_in, time_out, sites
+--
+-- time_in / time_out (same shape; time_out is null while the session has no end):
+--   at          — the session's started_at / ended_at (what counts, incl. corrections)
+--   event_at    — when the original time-in / time-out event happened (null if none)
+--   source      — event source code (qr_scan / self_leader / self_student /
+--                 adviser_manual …). Sessions without a time-in/out event (manual
+--                 adds, voided sessions later given an end time) fall back to the
+--                 first (time_in) / latest (time_out) correction event's source.
+--   recorded_by — full name of whoever recorded it (the scanner for QR time-ins)
+--   lat, lng, accuracy_m, proximity (site_proximity), device {type, browser, os,
+--   device_id, ip_address} — the STUDENT'S OWN phone: generated_* for QR time-ins,
+--   scan_* / scanner_* for self time-ins and time-outs (self_leader/self_student)
+--   scanner     — {lat, lng, accuracy_m, device} of the scanning phone; null for
+--                 self-recorded events and events without scanner data
+--
+-- sites: all active sites of the enrollment's class (site_id, label, lat, lng,
+-- radius_m, is_assigned — true for the student's own site, which proximity is
+-- judged against when set; see site_proximity).
+--
+-- flag_history: flags cleared earlier (attendance_flag_clearance), oldest first:
+--   clearance_id, cleared_at, cleared_by (name), cleared_by_role (role code),
+--   note, appeal_id, reasons (the cleared flag_reasons, staff shape)
+--
+-- requests: requests (appeals) linked to the session, oldest first:
+--   appeal_id, type (appeal_type code), title, status (code), status_name,
+--   has_requested_times (false = a flag explanation), created_at, resolved_at,
+--   resolution_note, flag_codes (the flags a flag explanation explains;
+--   null = all of them)
+create or replace function public.attendance_session_details(p_enrollment_id uuid)
+returns jsonb
+language sql stable
+set search_path = public, pg_temp as $$
+  with enr as (
+    select e.section_id, e.assigned_geofence_id
+    from   public.enrollment e
+    where  e.enrollment_id = p_enrollment_id
+  ),
+  site_list as (
+    select coalesce(jsonb_agg(jsonb_build_object(
+             'site_id',     g.section_geofence_id,
+             'label',       g.label,
+             'lat',         g.center_latitude,
+             'lng',         g.center_longitude,
+             'radius_m',    g.radius_meter,
+             'is_assigned', coalesce(g.section_geofence_id = enr.assigned_geofence_id, false))
+           order by g.label, g.section_geofence_id), '[]'::jsonb) as sites
+    from   enr
+    join   public.section_geofence g on g.section_id = enr.section_id and g.is_active
+  ),
+  ev as (
+    -- One time_in and one time_out event per session (live data never has more;
+    -- the earliest-recorded wins if that ever changes).
+    select distinct on (ae.attendance_session_id, et.code)
+           ae.attendance_session_id,
+           et.code as type_code,
+           jsonb_build_object(
+             'event_at',    ae.effective_at,
+             'source',      src.code,
+             'recorded_by', rb.full_name,
+             'lat',         o.lat,
+             'lng',         o.lng,
+             'accuracy_m',  o.acc,
+             'proximity',   public.site_proximity(p_enrollment_id, o.lat, o.lng),
+             'device',      case when coalesce(o.devtype, o.browser, o.os, o.device_id, host(o.ip)) is null
+                                 then null
+                                 else jsonb_build_object(
+                                   'type',       o.devtype,
+                                   'browser',    o.browser,
+                                   'os',         o.os,
+                                   'device_id',  o.device_id,
+                                   'ip_address', host(o.ip))
+                            end,
+             'scanner',     case when k.is_self
+                                   or coalesce(ae.scan_latitude::text, ae.scan_longitude::text,
+                                               ae.scanner_device_type, ae.scanner_browser, ae.scanner_os,
+                                               ae.scanner_device_id, host(ae.scanner_ip_address)) is null
+                                 then null
+                                 else jsonb_build_object(
+                                   'lat',        ae.scan_latitude,
+                                   'lng',        ae.scan_longitude,
+                                   'accuracy_m', ae.scan_accuracy_meter,
+                                   'device',     case when coalesce(ae.scanner_device_type, ae.scanner_browser,
+                                                                    ae.scanner_os, ae.scanner_device_id,
+                                                                    host(ae.scanner_ip_address)) is null
+                                                      then null
+                                                      else jsonb_build_object(
+                                                        'type',       ae.scanner_device_type,
+                                                        'browser',    ae.scanner_browser,
+                                                        'os',         ae.scanner_os,
+                                                        'device_id',  ae.scanner_device_id,
+                                                        'ip_address', host(ae.scanner_ip_address))
+                                                 end)
+                            end
+           ) as obj
+    from   public.attendance_session a
+    join   public.attendance_event      ae  on ae.attendance_session_id     = a.attendance_session_id
+    join   public.attendance_event_type et  on et.attendance_event_type_id  = ae.attendance_event_type_id
+    left join public.attendance_event_source src on src.attendance_event_source_id = ae.attendance_event_source_id
+    left join public.app_user rb on rb.app_user_id = ae.recorded_by_user_id
+    cross join lateral (
+      select coalesce(src.code in ('self_leader', 'self_student'), false) as is_self
+    ) k
+    cross join lateral (
+      -- The student's own phone: QR time-ins store it in generated_*; self
+      -- time-ins/outs store the actor's (= the student's) phone in scan_*.
+      select case when k.is_self then ae.scan_latitude       else ae.generated_latitude       end as lat,
+             case when k.is_self then ae.scan_longitude      else ae.generated_longitude      end as lng,
+             case when k.is_self then ae.scan_accuracy_meter else ae.generated_accuracy_meter end as acc,
+             case when k.is_self then ae.scanner_device_type else ae.generated_device_type    end as devtype,
+             case when k.is_self then ae.scanner_browser     else ae.generated_browser        end as browser,
+             case when k.is_self then ae.scanner_os          else ae.generated_os             end as os,
+             case when k.is_self then ae.scanner_device_id   else ae.generated_device_id      end as device_id,
+             case when k.is_self then ae.scanner_ip_address  else ae.generated_ip_address     end as ip
+    ) o
+    where  a.enrollment_id = p_enrollment_id
+      and  et.code in ('time_in', 'time_out')
+    order by ae.attendance_session_id, et.code, ae.recorded_at, ae.attendance_event_id
+  ),
+  corr as (
+    -- Fallback source/recorder for sessions with no time-in/out event of their own.
+    select ae.attendance_session_id,
+           (array_agg(jsonb_build_object('source', src.code, 'recorded_by', rb.full_name)
+                      order by ae.recorded_at asc,  ae.attendance_event_id))[1] as first_corr,
+           (array_agg(jsonb_build_object('source', src.code, 'recorded_by', rb.full_name)
+                      order by ae.recorded_at desc, ae.attendance_event_id))[1] as last_corr
+    from   public.attendance_session a
+    join   public.attendance_event      ae on ae.attendance_session_id    = a.attendance_session_id
+    join   public.attendance_event_type et on et.attendance_event_type_id = ae.attendance_event_type_id
+    left join public.attendance_event_source src on src.attendance_event_source_id = ae.attendance_event_source_id
+    left join public.app_user rb on rb.app_user_id = ae.recorded_by_user_id
+    where  a.enrollment_id = p_enrollment_id
+      and  et.code = 'correction'
+    group by ae.attendance_session_id
+  ),
+  fh as (
+    select c.attendance_session_id,
+           jsonb_agg(jsonb_build_object(
+             'clearance_id',    c.attendance_flag_clearance_id,
+             'cleared_at',      c.cleared_at,
+             'cleared_by',      u.full_name,
+             'cleared_by_role', r.code,
+             'note',            c.note,
+             'appeal_id',       c.appeal_id,
+             'reasons',         c.cleared_flag_reasons)
+             order by c.cleared_at, c.attendance_flag_clearance_id) as items
+    from   public.attendance_session a
+    join   public.attendance_flag_clearance c on c.attendance_session_id = a.attendance_session_id
+    left join public.app_user u on u.app_user_id = c.cleared_by_user_id
+    left join public.role     r on r.role_id     = u.role_id
+    where  a.enrollment_id = p_enrollment_id
+    group by c.attendance_session_id
+  ),
+  rq as (
+    select ap.attendance_session_id,
+           jsonb_agg(jsonb_build_object(
+             'appeal_id',           ap.appeal_id,
+             'type',                aty.code,
+             'title',               ap.title,
+             'status',              ast.code,
+             'status_name',         ast.name,
+             'has_requested_times', (ap.requested_time_in is not null or ap.requested_time_out is not null),
+             'created_at',          ap.created_at,
+             'resolved_at',         ap.resolved_at,
+             'resolution_note',     ap.resolution_note,
+             'flag_codes',          ap.flag_codes)
+             order by ap.created_at, ap.appeal_id) as items
+    from   public.attendance_session a
+    join   public.appeal        ap  on ap.attendance_session_id = a.attendance_session_id
+    join   public.appeal_status ast on ast.appeal_status_id     = ap.appeal_status_id
+    left join public.appeal_type aty on aty.appeal_type_id      = ap.appeal_type_id
+    where  a.enrollment_id = p_enrollment_id
+    group by ap.attendance_session_id
+  ),
+  blank as (
+    select jsonb_build_object(
+             'event_at', null, 'source', null, 'recorded_by', null,
+             'lat', null, 'lng', null, 'accuracy_m', null,
+             'proximity', null, 'device', null, 'scanner', null) as obj
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'session_id',      a.attendance_session_id,
+           'date',            to_char(a.started_at at time zone 'Asia/Manila', 'YYYY-MM-DD'),
+           'started_at',      a.started_at,
+           'ended_at',        a.ended_at,
+           'duration_minute', a.duration_minute,
+           'hours',           round(a.duration_minute / 60.0, 2),
+           'status',          st.code,
+           'status_id',       a.attendance_session_status_id,
+           'is_flagged',      a.is_flagged,
+           'flag_reasons',    a.flag_reasons,
+           'void_reason',     a.void_reason,
+           'resolution_note', a.resolution_note,
+           'time_in',  case when a.started_at is null and ti.obj is null then null
+                            else jsonb_build_object('at', a.started_at)
+                                 || coalesce(ti.obj, b.obj || coalesce(c.first_corr, '{}'::jsonb))
+                       end,
+           'time_out', case when a.ended_at is null and tout.obj is null then null
+                            else jsonb_build_object('at', a.ended_at)
+                                 || coalesce(tout.obj, b.obj || coalesce(c.last_corr, '{}'::jsonb))
+                       end,
+           'sites',           sl.sites,
+           'flag_history',    coalesce(fh.items, '[]'::jsonb),
+           'requests',        coalesce(rq.items, '[]'::jsonb)
+         ) order by a.started_at, a.attendance_session_id), '[]'::jsonb)
+  from   public.attendance_session a
+  join   public.attendance_session_status st on st.attendance_session_status_id = a.attendance_session_status_id
+  cross join site_list sl
+  cross join blank b
+  left join ev   ti   on ti.attendance_session_id   = a.attendance_session_id and ti.type_code   = 'time_in'
+  left join ev   tout on tout.attendance_session_id = a.attendance_session_id and tout.type_code = 'time_out'
+  left join corr c    on c.attendance_session_id    = a.attendance_session_id
+  left join fh        on fh.attendance_session_id   = a.attendance_session_id
+  left join rq        on rq.attendance_session_id   = a.attendance_session_id
+  where  a.enrollment_id = p_enrollment_id;
+$$;
+
+revoke execute on function public.attendance_session_details(uuid) from public;
+revoke execute on function public.attendance_session_details(uuid) from anon;
+revoke execute on function public.attendance_session_details(uuid) from authenticated;
+
 -- ============================================================
 -- 3. get_leader_section_dashboard() → table
 --    Roster + progress stats for the caller's led section.
@@ -216,7 +761,13 @@ grant  execute on function public.get_leader_section_dashboard() to authenticate
 --    token row — never the QR payload's enrollment or section fields. The
 --    student's device/location snapshot at generation time comes from
 --    qr_current_token.generated_meta (returned by the CAS UPDATE below);
---    p_scan_meta carries the scanner's.
+--    p_scan_meta carries the scanner's. The off-site time-in check
+--    (offsite_time_in) judges the student's own QR-generation GPS against
+--    their site via site_proximity().
+--    Location is required (Concern 1, Decision 2): no scanner GPS →
+--    'location required'; no student QR-generation GPS → 'qr location missing'.
+--    Both refuse the scan (the raise rolls back the nonce consume); no flag is
+--    created for a missing location.
 -- ============================================================
 drop function if exists public.record_attendance_scan(uuid, text, uuid, jsonb, jsonb);
 
@@ -258,6 +809,7 @@ declare
   v_matches        jsonb;
   v_dist           numeric;
   v_allowed        numeric;
+  v_reason         jsonb;
 begin
   select attendance_event_type_id     into v_type_time_in from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_qr    from public.attendance_event_source   where code = 'qr_scan';
@@ -296,6 +848,11 @@ begin
                  and  lss.code             = 'active')
   ) then
     raise exception 'not authorised to scan for this section';
+  end if;
+
+  -- Location is required: refuse a scan without the scanner's GPS.
+  if (p_scan_meta->>'latitude') is null or (p_scan_meta->>'longitude') is null then
+    raise exception 'location required';
   end if;
 
   select u.full_name into v_student_name
@@ -347,8 +904,14 @@ begin
   v_scan_lng    := (p_scan_meta->>'longitude')::numeric;
   v_scan_acc    := (p_scan_meta->>'accuracy_meter')::numeric;
 
-  -- ── Fraud rules R1–R3 run BEFORE inserting the new event so lookups can't
-  -- self-match. Advisory only: they add reasons, never abort the scan.
+  -- Location is required: the QR must carry the student's generation GPS
+  -- (generateQrToken always stores it). The raise rolls back the consume above.
+  if v_gen_lat is null or v_gen_lng is null then
+    raise exception 'qr location missing';
+  end if;
+
+  -- ── Fraud rules R1–R3 + the offsite_time_in check run BEFORE inserting the new
+  -- event so lookups can't self-match. Advisory only: they add reasons, never abort the scan.
   -- Only QR time-ins (source qr_scan) carry generated_* device meta — the
   -- source filter keeps seeded/manual events from ever matching.
 
@@ -462,6 +1025,14 @@ begin
         'at', v_at,
         'meta', jsonb_build_object('distance_m', round(v_dist)::int, 'allowed_m', round(v_allowed)::int)));
     end if;
+  end if;
+
+  -- offsite_time_in: the student's QR-generation GPS is off their site (assigned
+  -- site if set, else any class site). No GPS or no sites → no flag.
+  v_reason := public.offsite_flag_reason(
+                'time_in', public.site_proximity(p_enrollment_id, v_gen_lat, v_gen_lng), v_at);
+  if v_reason is not null then
+    v_reasons := v_reasons || jsonb_build_array(v_reason);
   end if;
 
   -- Open the attendance session (flags included so the CHECK constraint holds)
@@ -582,6 +1153,10 @@ revoke execute on function public.record_attendance_scan(uuid, text, uuid, jsonb
 --    p_actor:         the leader's user id (from the validated session).
 --    Authz re-verified in SQL: p_actor must own p_enrollment_id with
 --    is_student_leader = true and status active.
+--    The off-site time-in check (offsite_time_in) judges the leader's own GPS
+--    (p_meta) against their site via site_proximity(); advisory only.
+--    Location is required (Concern 1, Decision 2): no GPS in p_meta →
+--    'location required'; no flag is created for a missing location.
 -- ============================================================
 create or replace function public.record_leader_time_in(
   p_enrollment_id uuid,
@@ -597,6 +1172,9 @@ declare
   v_active_status  uuid;
   v_session_id     uuid;
   v_effective_at   timestamptz;
+  v_at             text;
+  v_reasons        jsonb := '[]'::jsonb;
+  v_reason         jsonb;
 begin
   select attendance_event_type_id     into v_type_time_in  from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_leader  from public.attendance_event_source   where code = 'self_leader';
@@ -616,6 +1194,11 @@ begin
     raise exception 'actor does not own this enrollment or is not an active leader';
   end if;
 
+  -- Location is required: refuse a time-in without the leader's GPS.
+  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
+    raise exception 'location required';
+  end if;
+
   -- Guard: must not already have an open session on this enrollment
   if exists (
     select 1 from public.attendance_session
@@ -626,15 +1209,33 @@ begin
   end if;
 
   v_effective_at := now();
+  v_at           := to_char(v_effective_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
 
+  -- offsite_time_in: the leader's own GPS is off their site (assigned site if set,
+  -- else any class site). No GPS or no sites → no flag.
+  v_reason := public.offsite_flag_reason(
+                'time_in',
+                public.site_proximity(p_enrollment_id,
+                                      (p_meta->>'latitude')::numeric,
+                                      (p_meta->>'longitude')::numeric),
+                v_at);
+  if v_reason is not null then
+    v_reasons := v_reasons || jsonb_build_array(v_reason);
+  end if;
+
+  -- Flags included so the CHECK constraint (is_flagged = reasons non-empty) holds.
   insert into public.attendance_session (
     enrollment_id,
     attendance_session_status_id,
-    started_at
+    started_at,
+    is_flagged,
+    flag_reasons
   ) values (
     p_enrollment_id,
     v_status_open,
-    v_effective_at
+    v_effective_at,
+    jsonb_array_length(v_reasons) > 0,
+    v_reasons
   ) returning attendance_session_id into v_session_id;
 
   insert into public.attendance_event (
@@ -689,6 +1290,8 @@ revoke execute on function public.record_leader_time_in(uuid, uuid, jsonb) from 
 --      self_student → p_actor must own the enrollment (any enrolled student)
 --      self_leader  → p_actor must own the enrollment AND be an active leader
 --    CAS close: UPDATE ... WHERE status = open; 0 rows → no open session.
+--    Location is required (Concern 1, Decision 2): no GPS in p_meta →
+--    'location required'; no flag is created for a missing location.
 -- ============================================================
 create or replace function public.record_self_time_out(
   p_enrollment_id uuid,
@@ -709,12 +1312,11 @@ declare
   v_open_session   uuid;
   v_effective_at   timestamptz;
   v_rows_closed    int;
-  v_section_id     uuid;
   v_lat            numeric;
   v_lng            numeric;
   v_at             text;
   v_reasons        jsonb := '[]'::jsonb;
-  v_offsite        record;
+  v_reason         jsonb;
   v_actor_device   text;
   v_actor_dev_new  boolean;
   v_actor_devtype  text;
@@ -754,6 +1356,11 @@ begin
     raise exception 'actor is not authorised to close this enrollment';
   end if;
 
+  -- Location is required: refuse a time-out without the actor's GPS.
+  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
+    raise exception 'location required';
+  end if;
+
   -- Resolve the open session up front so the flag rules can reference it.
   select attendance_session_id into v_open_session
   from   public.attendance_session
@@ -769,39 +1376,15 @@ begin
   v_effective_at := now();
   v_at           := to_char(v_effective_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"');
 
-  -- R5 offsite (Business Rule #2): flag when the reported GPS point is outside ALL
-  -- of the section's active geofences. Advisory only — the session still closes
-  -- and counts. No GPS or no geofences → no flag.
+  -- offsite_time_out (Business Rule #2): the reported GPS point is off the student's
+  -- site (assigned site if set, else any class site — see site_proximity). Advisory
+  -- only — the session still closes and counts. No GPS or no sites → no flag.
   v_lat := (p_meta->>'latitude')::numeric;
   v_lng := (p_meta->>'longitude')::numeric;
-  if v_lat is not null and v_lng is not null then
-    select e.section_id into v_section_id
-    from   public.enrollment e
-    where  e.enrollment_id = p_enrollment_id;
-
-    select count(*)                                            as total,
-           count(*) filter (where g.dist_m <= g.radius_meter)  as inside,
-           round(min(g.dist_m))::int                           as min_dist,
-           (array_agg(g.label order by g.dist_m))[1]           as nearest_label
-    into   v_offsite
-    from (
-      select coalesce(sg.label, 'site') as label,
-             sg.radius_meter,
-             public.haversine_m(sg.center_latitude, sg.center_longitude, v_lat, v_lng) as dist_m
-      from public.section_geofence sg
-      where sg.section_id = v_section_id
-        and sg.is_active
-    ) g;
-
-    if v_offsite.total > 0 and v_offsite.inside = 0 then
-      v_reasons := v_reasons || jsonb_build_array(jsonb_build_object(
-        'code', 'offsite',
-        'message', 'Timed out ~' || v_offsite.min_dist
-                   || ' m from the nearest site (' || v_offsite.nearest_label || ').',
-        'at', v_at,
-        'meta', jsonb_build_object('distance_m', v_offsite.min_dist,
-                                   'nearest_label', v_offsite.nearest_label)));
-    end if;
+  v_reason := public.offsite_flag_reason(
+                'time_out', public.site_proximity(p_enrollment_id, v_lat, v_lng), v_at);
+  if v_reason is not null then
+    v_reasons := v_reasons || jsonb_build_array(v_reason);
   end if;
 
   -- R4 timeout_device_mismatch: the time-out actor's device differs from the device
@@ -1152,6 +1735,7 @@ $function$;
 -- `and t.is_active = true` filter that this migration never had. The guard
 -- itself was already present live; only search_path was missing there. This
 -- version keeps the live return shape/filter and pins search_path.
+-- 2026-12-11: "days left" counts from today in Manila (the DB clock zone is UTC).
 create or replace function public.get_active_sem(p_adviser_user_id uuid)
 returns table(
   section_id uuid, section_name text, sem_end_date date, remaining_days text,
@@ -1175,11 +1759,11 @@ begin
     public.class_label(s.course_code, v_adviser_name, t.school_year) as section_name,
     t.end_date as sem_end_date,
     case
-      when (t.end_date - current_date) <= 0 then 'Semester ended'
+      when (t.end_date - (now() at time zone 'Asia/Manila')::date) <= 0 then 'Semester ended'
       else
-        (t.end_date - current_date)::text ||
+        (t.end_date - (now() at time zone 'Asia/Manila')::date)::text ||
         case
-          when (t.end_date - current_date) = 1 then ' day left'
+          when (t.end_date - (now() at time zone 'Asia/Manila')::date) = 1 then ' day left'
           else ' days left'
         end
     end as remaining_days,
@@ -1289,18 +1873,41 @@ $function$;
 -- voided/open sessions) had drifted from this file. This version restores the
 -- columns the facilitator My Students page actually consumes (enrollment_id,
 -- is_student_leader, completion_percentage, section_geofence_id, and the full
--- session object incl. statusId/status/isFlagged/flagReasons/locations/geofence)
--- while keeping this file's already-correct guard, code-based lookups, and
--- class_label() section naming.
--- create or replace cannot change a return type, so the avatar_url column
--- added 2026-07-12 requires a drop before recreating.
+-- session object incl. statusId/status/isFlagged/flagReasons/locations/geofence).
+--
+-- Rebuilt 2026-12-10 (Concern 1, Step 4). Live had drifted again (a hand-applied
+-- older copy: no auth guard, anon-executable, no pinned search_path, hardcoded
+-- lookup UUIDs, student_email but no student_avatar_url); this file had the guard
+-- but not student_email. Now:
+--   • guard + pinned search_path + code-based lookups; EXECUTE for authenticated only
+--   • returns BOTH student_email and student_avatar_url (the page uses both)
+--   • section_name = the bare course code (e.g. "NSTP 2 CWTS"), as live showed —
+--     Charles's decision 2026-12-10: My Students' CSV export calls this column
+--     "Course Code" and names the file after it, so class_label() is not used here
+--   • sessions are built from attendance_session_details(), keeping every key the
+--     page reads (id, date, timeIn, timeOut, hours, statusId, status, isFlagged,
+--     flagReasons) and adding voidReason, resolutionNote,
+--     timeInDetail, timeOutDetail and sites. The three detail keys are passed
+--     through in attendance_session_details' own (snake_case) shape — TS types in
+--     lib/attendance/session-detail.ts. Staff data (device ids, IPs, scanner): this
+--     RPC is facilitator/admin-only (guard above).
+--   • Concern 1 Step 9 (2026-12-11): also flagHistory (cleared flags, with the
+--     clearer's name) and requests (appeals linked to the session), both straight
+--     from attendance_session_details, for the facilitator's Session details pop-up
+--     (lib/attendance/staff-session.ts). Additive jsonb keys: no drop needed.
+--   • 2026-12-12 (Concern 1, Step 15): the legacy session keys locations + geofence
+--     (raw event GPS and the assigned site, read only by the removed
+--     components/shared/Map.tsx) are gone; timeInDetail / timeOutDetail / sites
+--     carry the same data. Same return type, so applied live with create or replace.
+-- create or replace cannot change a return type, so adding a column requires a
+-- drop before recreating.
 drop function if exists public.get_my_students(uuid);
 
 create or replace function public.get_my_students(p_adviser_user_id uuid)
 returns table(
   section_id uuid, section_name text, enrollment_id uuid, student_name text,
   student_avatar_url text,
-  is_student_leader boolean, student_number text, sais_id numeric,
+  is_student_leader boolean, student_number text, student_email text, sais_id numeric,
   section_geofence_id uuid, site_location text, program text, classification text,
   status text, hours_logged numeric, total_hours integer,
   completion_percentage numeric, sessions jsonb
@@ -1308,14 +1915,10 @@ returns table(
 language plpgsql stable security definer
 set search_path = public, pg_temp
 as $function$
-declare
-  v_adviser_name text;
 begin
   if not (p_adviser_user_id = auth.uid() or public.app_is_admin()) then
     raise exception 'not authorized to read this adviser''s students';
   end if;
-
-  select full_name into v_adviser_name from app_user where app_user_id = p_adviser_user_id;
 
   return query
   with student_minutes as (
@@ -1333,82 +1936,16 @@ begin
             select enrollment_status_id from enrollment_status where code = 'active'
           )
     group by e.enrollment_id
-  ),
-  student_sessions as (
-    select
-      att.enrollment_id,
-      coalesce(
-        jsonb_agg(
-          jsonb_build_object(
-            'id',       att.attendance_session_id,
-            'date',     to_char(att.started_at at time zone 'Asia/Manila', 'Mon DD, YYYY'),
-            'timeIn',   to_char(att.started_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-            'timeOut',  to_char(att.ended_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-            'hours',    round(att.duration_minute / 60.0, 2),
-            'statusId', att.attendance_session_status_id,
-            'status',   atts.code,
-            'isFlagged', att.is_flagged,
-            'flagReasons', att.flag_reasons,
-            'locations', (
-              select coalesce(
-                jsonb_agg(
-                  jsonb_build_object(
-                    'eventType',     et.code,
-                    'eventSource',   src.code,
-                    'recordedBy',    recorder.full_name,
-                    'recordedAt',    to_char(evt.effective_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-                    'generatedLat',  evt.generated_latitude,
-                    'generatedLong', evt.generated_longitude,
-                    'scanLat',       evt.scan_latitude,
-                    'scanLong',      evt.scan_longitude
-                  )
-                  order by et.code
-                ),
-                '[]'::jsonb
-              )
-              from attendance_event evt
-              join attendance_event_type et
-                on et.attendance_event_type_id = evt.attendance_event_type_id
-              left join attendance_event_source src
-                on src.attendance_event_source_id = evt.attendance_event_source_id
-              left join app_user recorder
-                on recorder.app_user_id = evt.recorded_by_user_id
-              where evt.attendance_session_id = att.attendance_session_id
-            ),
-            'geofence', (
-              select coalesce(
-                jsonb_agg(
-                  jsonb_build_object(
-                    'label', g.label,
-                    'centerLat', g.center_latitude,
-                    'centerLong', g.center_longitude,
-                    'radius', g.radius_meter
-                  )
-                ),
-                '[]'::jsonb
-              )
-              from enrollment e2
-              left join section_geofence g on g.section_geofence_id = e2.assigned_geofence_id
-              where e2.enrollment_id = att.enrollment_id
-            )
-          )
-          order by att.started_at
-        ),
-        '[]'::jsonb
-      ) as sessions
-    from attendance_session att
-    join attendance_session_status atts
-      on atts.attendance_session_status_id = att.attendance_session_status_id
-    group by att.enrollment_id
   )
   select
     s.section_id,
-    public.class_label(s.course_code, v_adviser_name, t.school_year) as section_name,
+    s.course_code as section_name,
     e.enrollment_id as enrollment_id,
     u.full_name as student_name,
     u.avatar_url as student_avatar_url,
     e.is_student_leader as is_student_leader,
     u.student_number as student_number,
+    u.email::text as student_email,
     u.sais_id::numeric as sais_id,
     g.section_geofence_id as section_geofence_id,
     g.label as site_location,
@@ -1422,12 +1959,38 @@ begin
     round(coalesce(sm.total_minutes, 0) / 60.0, 2) as hours_logged,
     s.required_hour_total as total_hours,
     least(round((coalesce(sm.total_minutes, 0) / 60.0) / nullif(s.required_hour_total, 0) * 100, 2), 100) as completion_percentage,
-    coalesce(ss.sessions, '[]'::jsonb) as sessions
+    ss.sessions
   from section s
     join term t on t.term_id = s.term_id
     join enrollment e on e.section_id = s.section_id
     left join student_minutes sm on sm.enrollment_id = e.enrollment_id
-    left join student_sessions ss on ss.enrollment_id = e.enrollment_id
+    cross join lateral (
+      -- One element per session, oldest first (attendance_session_details' order).
+      select coalesce(jsonb_agg(
+               jsonb_build_object(
+                 'id',          d->'session_id',
+                 'date',        to_char(a.started_at at time zone 'Asia/Manila', 'Mon DD, YYYY'),
+                 'timeIn',      to_char(a.started_at at time zone 'Asia/Manila', 'HH12:MI AM'),
+                 'timeOut',     to_char(a.ended_at   at time zone 'Asia/Manila', 'HH12:MI AM'),
+                 'hours',       d->'hours',
+                 'statusId',    d->'status_id',
+                 'status',      d->'status',
+                 'isFlagged',   d->'is_flagged',
+                 'flagReasons', d->'flag_reasons',
+                 'voidReason',     d->'void_reason',
+                 'resolutionNote', d->'resolution_note',
+                 'timeInDetail',   d->'time_in',
+                 'timeOutDetail',  d->'time_out',
+                 'sites',          d->'sites',
+                 'flagHistory',    d->'flag_history',
+                 'requests',       d->'requests'
+               )
+               order by x.ord
+             ), '[]'::jsonb) as sessions
+      from jsonb_array_elements(public.attendance_session_details(e.enrollment_id))
+             with ordinality as x(d, ord)
+      join attendance_session a on a.attendance_session_id = (x.d->>'session_id')::uuid
+    ) ss
     join app_user u on u.app_user_id = e.student_user_id
     left join section_geofence g on g.section_geofence_id = e.assigned_geofence_id
     left join program p on p.program_id = e.program_id
@@ -1988,6 +2551,8 @@ revoke execute on function public.broadcast_section_reassignment() from anon, au
 -- Group Summary page (PGRST202 function does not exist) and (b) errored on the
 -- revoke lines below. Defined here so migrations match live. Keep in sync with
 -- live; do not hand-edit the body without re-checking the live definition.
+-- 2026-12-11: "this week" (Monday 00:00 onward) and term progress use the Manila
+-- day, not the DB's UTC one.
 -- ---------------------------------------------------------------------------
 create or replace function public.get_summary(p_adviser_user_id uuid)
  returns table(id uuid, name text, "totalStudents" integer, completed integer, "inProgress" integer, "notStarted" integer, "avgHours" integer, "totalHours" integer, "completionPct" integer, "atRisk" integer, "filesSubmitted" integer, "formsCompletionRate" integer, "editRequests" integer, "gpsCompliance" integer, "avgAttendanceRate" integer, students jsonb)
@@ -2074,8 +2639,8 @@ as $function$begin
   student_weekly_scan as (
     select distinct ae.enrollment_id
     from attendance_event ae
-    where ae.effective_at >= date_trunc('week', now())
-      and ae.effective_at < date_trunc('week', now()) + interval '7 days'
+    where ae.effective_at >= (date_trunc('week', now() at time zone 'Asia/Manila') at time zone 'Asia/Manila')
+      and ae.effective_at < (date_trunc('week', now() at time zone 'Asia/Manila') at time zone 'Asia/Manila') + interval '7 days'
   ),
   group_students as (
     select
@@ -2098,7 +2663,7 @@ as $function$begin
         else 'In Progress'
       end as status,
       (
-        ((now()::date - t.start_date)::numeric / nullif((t.end_date - t.start_date), 0) * 100)
+        (((now() at time zone 'Asia/Manila')::date - t.start_date)::numeric / nullif((t.end_date - t.start_date), 0) * 100)
         - (sm.total_minutes::numeric / nullif(s.required_hour_total * 60, 0) * 100)
       ) > 20 as is_at_risk
     from student_minutes sm

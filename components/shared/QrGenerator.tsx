@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDateTime } from "@/lib/time/manila"
 import { useState, useEffect, useRef, useCallback } from "react"
 import { IconX, IconQrcode } from "@tabler/icons-react"
 import { QRCodeSVG } from "qrcode.react"
@@ -156,7 +157,7 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
     : 0
 
   const timeLabel = display
-    ? new Date(display.generatedAt).toLocaleString("en-PH", {
+    ? manilaDateTime(display.generatedAt, "en-PH", {
         dateStyle: "medium",
         timeStyle: "short",
       })

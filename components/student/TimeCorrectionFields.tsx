@@ -1,13 +1,14 @@
 "use client"
 
+import { manilaTodayKey } from "@/lib/time/manila"
 import { useId } from "react"
+import Link from "next/link"
 import {
   IconClockHour4,
   IconCalendarExclamation,
   IconRotateClockwise2,
-  IconMapPinOff,
+  IconFlag,
   IconArrowRight,
-  IconInfoCircle,
 } from "@tabler/icons-react"
 import type { RequestSessionOption } from "@/lib/student/attendance-history-actions"
 import {
@@ -16,6 +17,13 @@ import {
   type TimeCorrectionState,
   type TimeScenario,
 } from "@/lib/student/time-correction"
+import {
+  defaultExplainCodes,
+  explainPickerLabel,
+  sessionExplainSummary,
+} from "@/lib/student/flag-explain"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
+import FlagExplainChecklist from "@/components/student/FlagExplainChecklist"
 
 const P = {
   green: "#1A3C2D",
@@ -40,6 +48,7 @@ const labelStyle: React.CSSProperties = {
 
 const inputStyle: React.CSSProperties = {
   width: "100%",
+  minWidth: 0, // lets the From/To time boxes shrink inside the panel on phones
   padding: "10px 14px",
   borderRadius: 8,
   border: `1.5px solid ${P.border}`,
@@ -48,6 +57,13 @@ const inputStyle: React.CSSProperties = {
   fontFamily: "inherit",
   color: P.ink,
   background: "#fff",
+}
+
+const historyLinkStyle: React.CSSProperties = {
+  fontSize: 11.5,
+  fontWeight: 600,
+  color: "#7B1D1D",
+  textDecoration: "none",
 }
 
 const SCENARIO_META: Record<
@@ -67,8 +83,8 @@ const SCENARIO_META: Record<
     hint: "A session was removed and needs to be restored",
   },
   flag: {
-    icon: IconMapPinOff,
-    hint: "Your log was flagged for being off-site",
+    icon: IconFlag,
+    hint: "A session was flagged for your facilitator to review",
   },
 }
 
@@ -84,19 +100,69 @@ export default function TimeCorrectionFields({
   value,
   onChange,
   loading = false,
+  onHistoryLinkClick,
+  keepSessionId = null,
+  editingRequestId = null,
+  onOpenRequest,
+  showFlagChecklist = true,
 }: {
   sessions: RequestSessionOption[]
   value: TimeCorrectionState
   onChange: (next: TimeCorrectionState) => void
   loading?: boolean
+  /**
+   * When set, a "View history →" link shows beside the session/date label.
+   * Called before navigating, so the caller can save a draft of the form.
+   */
+  onHistoryLinkClick?: () => void
+  /** A saved request's own session: always listed, even if it no longer matches. */
+  keepSessionId?: string | null
+  /** The request being edited: its own flags aren't shown as already sent. */
+  editingRequestId?: string | null
+  /** Opens one of the student's requests (a flag's "View request →"). */
+  onOpenRequest?: (appealId: string) => void
+  /** Off for a request that can no longer be edited (its view lists the flags instead). */
+  showFlagChecklist?: boolean
 }) {
   const groupName = useId()
   const set = (patch: Partial<TimeCorrectionState>) =>
     onChange({ ...value, ...patch })
 
   const needsSession = value.scenario && value.scenario !== "missing"
-  const pickable = sessionsForScenario(value.scenario, sessions)
+  const pickable = sessionsForScenario(value.scenario, sessions, { keepSessionId })
   const selected = sessions.find((s) => s.sessionId === value.sessionId)
+  const summaryOf = (s: RequestSessionOption) =>
+    sessionExplainSummary(s.flags, s.requests ?? [], { excludeAppealId: editingRequestId })
+  // The picker's note per session: "· 2 flags to explain" (flag) or "· flagged" (others).
+  const optionNote = (s: RequestSessionOption) => {
+    if (value.scenario !== "flag") return s.isFlagged ? " · flagged" : ""
+    const note = explainPickerLabel(summaryOf(s))
+    return note ? ` · ${note}` : ""
+  }
+  // The flag scenario's "View history" link opens History on flagged sessions only.
+  const historyHref =
+    value.scenario === "flag" ? `${ATTENDANCE_HISTORY_HREF}?flagged=1` : ATTENDANCE_HISTORY_HREF
+
+  const fieldLabel = (text: string, linkText: string) =>
+    onHistoryLinkClick ? (
+      <div
+        style={{
+          display: "flex",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "2px 10px",
+          marginBottom: 8,
+        }}
+      >
+        <label style={{ ...labelStyle, marginBottom: 0 }}>{text}</label>
+        <Link href={historyHref} onClick={onHistoryLinkClick} style={historyLinkStyle}>
+          {linkText}
+        </Link>
+      </div>
+    ) : (
+      <label style={labelStyle}>{text}</label>
+    )
 
   return (
     <div
@@ -108,6 +174,16 @@ export default function TimeCorrectionFields({
         background: P.panelBg,
       }}
     >
+      {/* From → To side by side; stacked on narrow phones so each time box
+          is full width and the time stays readable. */}
+      <style>{`
+        .tc-time-row { display: flex; align-items: center; gap: 10px; }
+        .tc-time-col { flex: 1; min-width: 0; }
+        @media (max-width: 420px) {
+          .tc-time-row { flex-direction: column; align-items: stretch; gap: 8px; }
+          .tc-time-arrow { display: none; }
+        }
+      `}</style>
       <label style={labelStyle}>What&apos;s the time problem?</label>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 16 }}>
@@ -135,7 +211,7 @@ export default function TimeCorrectionFields({
                 name={groupName}
                 checked={isSelected}
                 onChange={() =>
-                  set({ scenario: s, sessionId: "", date: "", timeIn: "", timeOut: "" })
+                  set({ scenario: s, sessionId: "", date: "", timeIn: "", timeOut: "", flagCodes: [] })
                 }
                 style={{ accentColor: P.green, width: 15, height: 15, margin: "3px 0 0" }}
               />
@@ -166,7 +242,7 @@ export default function TimeCorrectionFields({
 
       {needsSession && (
         <div style={{ marginBottom: 14 }}>
-          <label style={labelStyle}>Which session?</label>
+          {fieldLabel("Which session?", "Not sure which session? View history →")}
           <select
             value={value.sessionId}
             onChange={(e) => {
@@ -176,6 +252,9 @@ export default function TimeCorrectionFields({
                 // pre-fill the requested times from the existing session
                 timeIn: sess?.timeIn ?? "",
                 timeOut: sess?.timeOut ?? "",
+                // explaining flags: tick every flag that still needs explaining
+                flagCodes:
+                  value.scenario === "flag" && sess ? defaultExplainCodes(summaryOf(sess)) : [],
               })
             }}
             style={inputStyle}
@@ -190,8 +269,8 @@ export default function TimeCorrectionFields({
             {pickable.map((s) => (
               <option key={s.sessionId} value={s.sessionId}>
                 {s.dateLabel} · {s.timeInLabel}
-                {s.timeOut ? `–${s.timeOutLabel}` : ""} · {s.statusCode}
-                {s.isFlagged ? " · off-site" : ""}
+                {s.timeOut ? `–${s.timeOutLabel}` : ""} · {s.statusLabel || s.statusCode}
+                {optionNote(s)}
               </option>
             ))}
           </select>
@@ -217,11 +296,11 @@ export default function TimeCorrectionFields({
 
       {value.scenario === "missing" && (
         <div style={{ marginBottom: 14 }}>
-          <label style={labelStyle}>Date to be adjusted</label>
+          {fieldLabel("Date to be adjusted", "Not sure which date? View history →")}
           <input
             type="date"
             value={value.date}
-            max={new Date().toISOString().slice(0, 10)}
+            max={manilaTodayKey()}
             onChange={(e) => set({ date: e.target.value })}
             style={inputStyle}
           />
@@ -234,8 +313,8 @@ export default function TimeCorrectionFields({
           <label style={labelStyle}>
             {value.scenario === "missing" ? "Time attended" : "Corrected time"}
           </label>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ flex: 1 }}>
+          <div className="tc-time-row">
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 From
               </span>
@@ -246,8 +325,8 @@ export default function TimeCorrectionFields({
                 style={inputStyle}
               />
             </div>
-            <IconArrowRight size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
-            <div style={{ flex: 1 }}>
+            <IconArrowRight className="tc-time-arrow" size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 To
               </span>
@@ -265,8 +344,8 @@ export default function TimeCorrectionFields({
       {value.scenario === "restore" && selected && (
         <div>
           <label style={labelStyle}>Corrected time</label>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ flex: 1 }}>
+          <div className="tc-time-row">
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 From (on record)
               </span>
@@ -276,8 +355,8 @@ export default function TimeCorrectionFields({
                 style={{ ...inputStyle, background: "#F3F4F6", color: P.muted }}
               />
             </div>
-            <IconArrowRight size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
-            <div style={{ flex: 1 }}>
+            <IconArrowRight className="tc-time-arrow" size={16} stroke={2} color={P.muted} style={{ marginTop: 14, flexShrink: 0 }} />
+            <div className="tc-time-col">
               <span style={{ fontSize: 11, color: P.muted, display: "block", marginBottom: 4 }}>
                 To
               </span>
@@ -292,23 +371,15 @@ export default function TimeCorrectionFields({
         </div>
       )}
 
-      {value.scenario === "flag" && (
-        <div
-          style={{
-            display: "flex",
-            gap: 8,
-            padding: "10px 12px",
-            borderRadius: 8,
-            background: "#FFF4D6",
-            border: "1px solid #D4A840",
-          }}
-        >
-          <IconInfoCircle size={16} stroke={2} color={P.gold} style={{ flexShrink: 0, marginTop: 1 }} />
-          <p style={{ fontSize: 12, color: "#8B5E1A", margin: 0, lineHeight: 1.5 }}>
-            Your session still counts — the off-site flag is just a marker. Explain it in
-            the details below; your facilitator can review and clear it.
-          </p>
-        </div>
+      {/* Pick which of the session's flags to explain; sent ones are locked (Step 11b) */}
+      {value.scenario === "flag" && selected && showFlagChecklist && (
+        <FlagExplainChecklist
+          session={selected}
+          ticked={value.flagCodes ?? []}
+          onChange={(flagCodes) => set({ flagCodes })}
+          excludeAppealId={editingRequestId}
+          onOpenRequest={onOpenRequest}
+        />
       )}
     </div>
   )

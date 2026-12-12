@@ -21,6 +21,7 @@ interface NstpModalProps {
   avatarUrl?: string | null
   size?: ModalSize
   width?: number // optional pixel width, overrides the size preset
+  rightWidth?: number // optional pixel width of the right column (twoCol), default 520
   twoCol?: boolean
   leftContent?: ReactNode
   rightContent?: ReactNode
@@ -218,6 +219,7 @@ export function NstpModal({
   avatarUrl,
   size = "md",
   width: widthOverride,
+  rightWidth,
   twoCol = false,
   leftContent,
   rightContent,
@@ -283,7 +285,7 @@ export function NstpModal({
           {twoCol ? (
             <div className="nstp-modal-flex">
               <div className="nstp-modal-left">{leftContent}</div>
-              <div className="nstp-modal-right">
+              <div className="nstp-modal-right" style={rightWidth ? { width: rightWidth } : undefined}>
                 {rightTitle && <div className="nstp-modal-right-title">{rightTitle}</div>}
                 {rightContent}
               </div>

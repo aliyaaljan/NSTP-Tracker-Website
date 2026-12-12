@@ -1,5 +1,6 @@
 "use client";
 
+import { manilaToday } from "@/lib/time/manila"
 import {
   IconInfoCircle,
   IconLayoutGrid,
@@ -132,7 +133,7 @@ export interface CalendarEventMarker {
 }
 
 export function Calendar({ semEndDate, holidays = [], deadlines = [], events = []}: { semEndDate?: string | Date, holidays?: { name: string; date: string | null }[], deadlines?: { name: string; date: string | null }[], events?: CalendarEventMarker[]}) {
-  const today = new Date();
+  const today = manilaToday();
 
   const semEnd = typeof semEndDate === "string" 
     ? (() => {

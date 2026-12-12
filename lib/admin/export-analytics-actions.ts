@@ -7,6 +7,7 @@ export architecture has been migrated away from cloud-bucket Server Actions over
 /*
 "use server"
 
+import { manilaDateTime } from "@/lib/time/manila"
 import { getAppUserRole } from "../auth-actions"
 import { createSupabaseServiceClient } from "../supabase/service-client"
 import { lookupId } from "@/lib/lookups"
@@ -80,9 +81,7 @@ export async function exportDashboardAnalytics(
       })
     } else if (request.fileType === "pdf") {
       // format of output file TBD
-      documentOutputString = `=== NSTP ADMINISTRATIVE STATUS REPORT ===\nExport Mode: ${request.content.toUpperCase()}\nTimestamp: ${
-        new Date().toLocaleString
-      }\nScope: ${
+      documentOutputString = `=== NSTP ADMINISTRATIVE STATUS REPORT ===\nExport Mode: ${request.content.toUpperCase()}\nTimestamp: ${manilaDateTime(new Date(), "en-US")} (PHT)\nScope: ${
         request.sectionId
           ? "Section Parameter Id " + request.sectionId
           : "All Managed Roster Channels"

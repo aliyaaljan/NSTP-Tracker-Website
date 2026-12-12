@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaToday } from "@/lib/time/manila"
 import { useState, useEffect, useRef } from "react"
 import { IconChevronDown } from "@tabler/icons-react"
 import { C } from "./theme"
@@ -22,22 +23,22 @@ export function WeekFilter({
   onGeneralAllClick: () => void // General All
 }) {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
-  const [pickerYear, setPickerYear] = useState(new Date().getFullYear())
-  const [pickerMonth, setPickerMonth] = useState(new Date().getMonth())
+  const [pickerYear, setPickerYear] = useState(() => manilaToday().getFullYear())
+  const [pickerMonth, setPickerMonth] = useState(() => manilaToday().getMonth())
   const dropdownRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLDivElement>(null)
 
   const getMonthIndex = (monthStr: string) => {
     const date = new Date(monthStr)
     return Number.isNaN(date.getTime())
-      ? new Date().getMonth()
+      ? manilaToday().getMonth()
       : date.getMonth()
   }
 
   const getYearFromMonth = (monthStr: string) => {
     const date = new Date(monthStr)
     return Number.isNaN(date.getTime())
-      ? new Date().getFullYear()
+      ? manilaToday().getFullYear()
       : date.getFullYear()
   }
 
@@ -116,7 +117,7 @@ export function WeekFilter({
   }
 
   const isCurrentMonth = (monthIndex: number) => {
-    const today = new Date()
+    const today = manilaToday()
     return monthIndex === today.getMonth() && pickerYear === today.getFullYear()
   }
 

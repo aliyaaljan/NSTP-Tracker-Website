@@ -1,7 +1,6 @@
 "use client"
 
 import Link from "next/link"
-import { usePathname } from "next/navigation"
 
 const C = {
   maroon:"#7B1113",
@@ -23,19 +22,9 @@ export default function ProfilePill({
   avatarUrl
 }:ProfilePillProps){
 
-  const pathname = usePathname()
-  
-  // Profile route based on the current path
-  const getProfileLink = () => {
-    if (pathname?.startsWith('/student/leader')) {
-      return '/student/leader/profile'
-    }
-    return '/student/profile'
-  }
-
   return (
     <Link
-      href={getProfileLink()}
+      href="/student/profile"
       style={{
         display:"flex",
         alignItems:"center",

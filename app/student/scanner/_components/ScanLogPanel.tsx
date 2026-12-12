@@ -9,9 +9,11 @@ import {
   IconX,
   IconLogout,
   IconHourglass,
+  IconBan,
 } from "@tabler/icons-react"
 import type { ScanRecord, ScanStatus } from "@/lib/student/leader/scan-history"
-import { formatDate, groupByDate } from "@/lib/student/leader/scan-history"
+import { formatDate, groupByDate, scanDurationLabel } from "@/lib/student/leader/scan-history"
+import { SESSION_STATUS_STYLE } from "@/lib/attendance/session-format"
 import { useState, useEffect } from "react"
 
 const C = {
@@ -35,20 +37,46 @@ const C = {
   iconBg: "#F8DCDD",
 }
 
-const STATUS_STYLES: Record<
-  ScanStatus,
-  { color: string; bg: string; icon: React.ReactNode }
-> = {
-  Present: {
-    color: "#14492E",
-    bg: "#E8EDE5",
-    icon: <IconCheck size={12} stroke={2.5} />,
-  },
-  "Not Scanned": {
-    color: "#6B7280",
-    bg: "#F3F4F6",
-    icon: <IconX size={12} stroke={2.5} />,
-  },
+const FONT = "'Montserrat', 'Fallback Montserrat'"
+
+// Student / Time-in & QR / Time Out / Duration / Status
+const DESKTOP_COLUMNS = "1.5fr 1.5fr 1fr 1fr 1fr"
+
+function pick(s: { color: string; bg: string }) {
+  return { color: s.color, bg: s.bg }
+}
+
+// Same colours as History and the Daily Time Record (session-format.ts).
+const STATUS_STYLES: Record<ScanStatus, { color: string; bg: string; Icon: typeof IconCheck }> = {
+  Present: { ...pick(SESSION_STATUS_STYLE.closed), Icon: IconCheck },
+  "In progress": { ...pick(SESSION_STATUS_STYLE.open), Icon: IconClock },
+  Voided: { ...pick(SESSION_STATUS_STYLE.voided), Icon: IconBan },
+  "Not Scanned": { color: "#6B7280", bg: "#F3F4F6", Icon: IconX },
+}
+
+function StatusBadge({ status, isMobile }: { status: ScanStatus; isMobile: boolean }) {
+  const { color, bg, Icon } = STATUS_STYLES[status]
+  return (
+    <span
+      style={{
+        fontSize: isMobile ? "9px" : "11px",
+        fontWeight: 700,
+        padding: isMobile ? "3px 8px" : "4px 12px",
+        borderRadius: "20px",
+        background: bg,
+        color,
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "4px",
+        whiteSpace: "nowrap",
+        flexShrink: 0,
+        fontFamily: FONT,
+      }}
+    >
+      <Icon size={isMobile ? 10 : 12} stroke={2.5} />
+      {status}
+    </span>
+  )
 }
 
 function ScanRow({
@@ -64,18 +92,13 @@ function ScanRow({
   showDateHeader?: boolean
   dateHeader?: string
 }) {
-  const { color, bg, icon } = STATUS_STYLES[scan.status]
+  const isPresent = scan.status === "Present"
   const initials = scan.name
     .split(" ")
     .slice(0, 2)
     .map((w) => w[0])
     .join("")
     .toUpperCase()
-
-  const formatHours = (hours?: number) => {
-    if (hours === undefined || hours === null || hours === 0) return "—"
-    return hours.toFixed(2)
-  }
 
   if (isMobile) {
     return (
@@ -170,27 +193,7 @@ function ScanRow({
                 {scan.name}
               </p>
             </div>
-            {/* Show badge ONLY if missing */}
-            {scan.status === "Not Scanned" && (
-              <span
-                style={{
-                  fontSize: "8px",
-                  fontWeight: 600,
-                  padding: "3px 8px",
-                  borderRadius: "20px",
-                  background: bg,
-                  color: color,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "4px",
-                  whiteSpace: "nowrap",
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                  flexShrink: 0,
-                }}
-              >
-                {scan.status}
-              </span>
-            )}
+            <StatusBadge status={scan.status} isMobile />
           </div>
           <div
             style={{
@@ -302,8 +305,8 @@ function ScanRow({
                 style={{
                   fontSize: "9px",
                   fontWeight: 500,
-                  color: C.textDark,
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
+                  color: isPresent ? C.textDark : C.textGray,
+                  fontFamily: FONT,
                 }}
               >
                 {scan.timeOut || "—"}
@@ -337,14 +340,12 @@ function ScanRow({
               <span
                 style={{
                   fontSize: "9px",
-                  fontWeight: 700,
-                  color: scan.status === "Not Scanned" ? C.textGray : C.green,
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
+                  fontWeight: isPresent ? 700 : 500,
+                  color: isPresent ? C.green : C.textGray,
+                  fontFamily: FONT,
                 }}
               >
-                {scan.status === "Not Scanned"
-                  ? "—"
-                  : `${formatHours(scan.hours)} hrs`}
+                {scanDurationLabel(scan)}
               </span>
             </div>
           </div>
@@ -388,7 +389,7 @@ function ScanRow({
         key={scan.id || `${scan.name}-${scan.date}`}
         style={{
           display: "grid",
-          gridTemplateColumns: "1.5fr 1.5fr 1fr 1fr", // 4 columns now
+          gridTemplateColumns: DESKTOP_COLUMNS,
           alignItems: "center",
           padding: "clamp(10px, 1.2vw, 14px) clamp(12px, 1.5vw, 24px)",
           borderBottom: isLast ? "none" : `1px solid ${C.border}`,
@@ -492,51 +493,30 @@ function ScanRow({
           <span
             style={{
               fontSize: "11px",
-              color: C.textDark,
-              fontFamily: "'Montserrat', 'Fallback Montserrat'",
+              color: isPresent ? C.textDark : C.textGray,
+              fontFamily: FONT,
               fontWeight: 500,
+              textAlign: "center",
             }}
           >
             {scan.timeOut || "—"}
           </span>
         </div>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-          }}
-        >
-          {scan.status === "Not Scanned" ? (
-            <span
-              style={{
-                fontSize: "11px",
-                fontWeight: 600,
-                padding: "4px 14px",
-                borderRadius: "20px",
-                background: bg,
-                color: color,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                whiteSpace: "nowrap",
-                fontFamily: "'Montserrat', 'Fallback Montserrat'",
-              }}
-            >
-              {icon} {scan.status}
-            </span>
-          ) : (
-            <span
-              style={{
-                fontSize: "12px",
-                fontWeight: 700,
-                color: C.green,
-                fontFamily: "'Montserrat', 'Fallback Montserrat'",
-              }}
-            >
-              {formatHours(scan.hours)} hrs
-            </span>
-          )}
+        <div style={{ display: "flex", justifyContent: "center", alignItems: "center" }}>
+          <span
+            style={{
+              fontSize: isPresent ? "12px" : "11px",
+              fontWeight: isPresent ? 700 : 500,
+              color: isPresent ? C.green : C.textGray,
+              fontFamily: FONT,
+              textAlign: "center",
+            }}
+          >
+            {scanDurationLabel(scan)}
+          </span>
+        </div>
+        <div style={{ display: "flex", justifyContent: "center", alignItems: "center" }}>
+          <StatusBadge status={scan.status} isMobile={false} />
         </div>
       </div>
     </>
@@ -746,7 +726,7 @@ export function ScanLogPanel({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "1.5fr 1.5fr 1fr 1fr",
+            gridTemplateColumns: DESKTOP_COLUMNS,
             padding: "clamp(10px, 1.2vw, 14px) clamp(12px, 1.5vw, 24px)",
             background: "#F9FAFB",
             borderBottom: `1px solid ${C.border}`,
@@ -804,6 +784,19 @@ export function ScanLogPanel({
             }}
           >
             Duration
+          </div>
+          <div
+            style={{
+              fontSize: "11px",
+              fontWeight: 700,
+              color: C.maroon,
+              textTransform: "uppercase",
+              letterSpacing: "0.05em",
+              fontFamily: "'Montserrat', 'Fallback Montserrat'",
+              textAlign: "center",
+            }}
+          >
+            Status
           </div>
         </div>
       )}

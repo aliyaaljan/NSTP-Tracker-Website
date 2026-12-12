@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDateTime } from "@/lib/time/manila"
 import { useEffect, useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import AdminProfilePill from "@/components/admin/AdminProfilePill"
@@ -8,6 +9,18 @@ import {
   type AdminStudentRequestRow,
 } from "@/lib/admin/student-requests-actions"
 import { formatHm } from "@/lib/admin/student-request-plan"
+import { StaffFlagSummary } from "@/components/shared/attendance/StaffFlagSummary"
+import FlagClearChecklist from "@/components/shared/attendance/FlagClearChecklist"
+import {
+  approveFlagsLabel,
+  countFlagsWithCodes,
+  explainedCodes,
+  flagGroups,
+  keepNoteError,
+  keepNoteHint,
+  keptExplainedCodes,
+} from "@/lib/attendance/flag-clear"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import type { AdminCurrentUser } from "@/lib/admin/settings"
 import { PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
@@ -27,15 +40,15 @@ const fieldStyle: React.CSSProperties = {
 }
 
 function formatDateTime(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString("en-PH", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  })
+  return (
+    manilaDateTime(iso, "en-PH", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }) || iso
+  )
 }
 
 function StatusBadge({ code, name }: { code: string; name: string }) {
@@ -260,7 +273,23 @@ export default function AdminRequestsClient({
 function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequestRow; onClose: () => void }) {
   const router = useRouter()
   const [note, setNote] = useState("")
-  const [clearFlag, setClearFlag] = useState(false)
+  const activeFlagCount = r.activeFlags.length
+  const activeFlagCodes = flagGroups(r.activeFlags).map((g) => g.code)
+  const isFlagCase = r.plan.kind === "flag"
+  // The flags this request explains (all of them for a request with no flag list).
+  const requestExplainedCodes = isFlagCase ? explainedCodes(r.flagCodes, activeFlagCodes) : []
+  // Approving a flag explanation clears the flags it explains by default
+  // (Charles 2026-12-10, per flag since Step 11a); they stay in the session's
+  // flag history.
+  const [clearCodes, setClearCodes] = useState<string[]>(requestExplainedCodes)
+  const flagCodesToClear = isFlagCase ? clearCodes.filter((c) => activeFlagCodes.includes(c)) : []
+  const flagsToClearCount = countFlagsWithCodes(r.activeFlags, flagCodesToClear)
+  const choosingFlags = r.canDecide && isFlagCase && activeFlagCount > 0
+  // Keeping a flag this request explains needs a note telling the student why
+  // (Charles 2026-12-11); the server checks it again.
+  const keptCodes = isFlagCase ? keptExplainedCodes(r.flagCodes, activeFlagCodes, flagCodesToClear) : []
+  const keepHint = keepNoteHint(keptCodes)
+  const keepError = keepNoteError(keptCodes, note)
   const [decideError, setDecideError] = useState<string | null>(null)
   const [pendingDecision, setPendingDecision] = useState<"approved" | "rejected" | null>(null)
   const [isPending, startTransition] = useTransition()
@@ -271,7 +300,9 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
     setDecideError(null)
     setPendingDecision(decision)
     startTransition(async () => {
-      const res = await adminDecideStudentRequest(r.appealId, decision, note, { clearFlag })
+      const res = await adminDecideStudentRequest(r.appealId, decision, note, {
+        clearFlagCodes: flagCodesToClear,
+      })
       if (!res.ok) {
         setDecideError(res.error)
         setPendingDecision(null)
@@ -373,6 +404,59 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
           {r.requestedTimeIn && row("Requested time in", formatDateTime(r.requestedTimeIn))}
           {r.requestedTimeOut && row("Requested time out", formatDateTime(r.requestedTimeOut))}
           {r.resolutionNote && row("Resolution note", r.resolutionNote)}
+          {r.attendanceSessionId &&
+            (plan.kind === "flag" || activeFlagCount > 0 || r.flagClearances.length > 0) && (
+              <div style={{ borderTop: "1px solid #E5E7EB", paddingTop: 12 }}>
+                <div style={{ fontWeight: 700, color: "#6B7280", fontSize: 14, marginBottom: 6 }}>
+                  Flags on this session
+                </div>
+                {choosingFlags ? (
+                  // Tick which flags approving clears (the ones this request
+                  // explains start ticked); the history stays below.
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <FlagClearChecklist
+                      flags={r.activeFlags}
+                      selected={flagCodesToClear}
+                      onChange={setClearCodes}
+                      label="Flags to clear when you approve"
+                      tags={Object.fromEntries(requestExplainedCodes.map((c) => [c, "explained in this request"]))}
+                      disabled={isPending}
+                    />
+                    <div style={{ fontSize: 12, color: "#6B7280" }}>
+                      Cleared flags stay in the session&apos;s flag history. Unticked flags stay on the session.
+                    </div>
+                    {keepHint && (
+                      <div
+                        role="note"
+                        style={{
+                          background: FLAG_TONES.kept.bg,
+                          border: `1px solid ${FLAG_TONES.kept.border}`,
+                          borderRadius: 8,
+                          padding: "8px 12px",
+                          fontSize: 13,
+                          lineHeight: 1.45,
+                          color: FLAG_TONES.kept.dark,
+                        }}
+                      >
+                        {keepHint}
+                      </div>
+                    )}
+                    <StaffFlagSummary
+                      activeFlags={r.activeFlags}
+                      clearances={r.flagClearances}
+                      currentAppealId={r.appealId}
+                      hideActive
+                    />
+                  </div>
+                ) : (
+                  <StaffFlagSummary
+                    activeFlags={r.activeFlags}
+                    clearances={r.flagClearances}
+                    currentAppealId={r.appealId}
+                  />
+                )}
+              </div>
+            )}
         </div>
 
         {r.canDecide && (
@@ -404,25 +488,14 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
               )}
             </div>
 
-            {plan.kind === "flag" && (
-              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "#2C2C2A" }}>
-                <input
-                  type="checkbox"
-                  checked={clearFlag}
-                  onChange={(e) => setClearFlag(e.target.checked)}
-                  disabled={isPending}
-                />
-                Also clear the flag on this session
-              </label>
-            )}
-
             <textarea
               value={note}
               onChange={(e) => setNote(e.target.value)}
               maxLength={1000}
               rows={2}
-              placeholder="Note to the student (optional)"
+              placeholder={keepHint ? "Note to the student (required)" : "Note to the student (optional)"}
               aria-label="Note to the student"
+              aria-required={keepHint ? true : undefined}
               disabled={isPending}
               style={{ ...fieldStyle, width: "100%", resize: "vertical" }}
             />
@@ -453,7 +526,8 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
               <button
                 type="button"
                 onClick={() => decide("approved")}
-                disabled={isPending}
+                disabled={isPending || !!keepError}
+                title={keepError ?? undefined}
                 style={{
                   flex: 1,
                   fontSize: 14,
@@ -464,8 +538,8 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                   border: "1.5px solid #14492E",
                   borderRadius: 999,
                   padding: "10px 18px",
-                  cursor: isPending ? "not-allowed" : "pointer",
-                  opacity: isPending ? 0.6 : 1,
+                  cursor: isPending || keepError ? "not-allowed" : "pointer",
+                  opacity: isPending || keepError ? 0.6 : 1,
                 }}
               >
                 {pendingDecision === "approved"
@@ -474,7 +548,7 @@ function RequestDetailModal({ request: r, onClose }: { request: AdminStudentRequ
                     ? "Approve & Apply"
                     : plan.kind === "leader"
                       ? "Approve & Assign Leader"
-                      : "Approve"}
+                      : (isFlagCase && approveFlagsLabel(flagsToClearCount, activeFlagCount)) || "Approve"}
               </button>
             </div>
           </div>

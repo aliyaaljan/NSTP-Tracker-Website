@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDate } from "@/lib/time/manila"
 import { useEffect, useMemo, useState, useTransition } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import ConfirmDeleteModal from "@/components/admin/ConfirmDeleteModal"
@@ -401,7 +402,7 @@ export default function AccessControlClient({
                         label: "Inactive",
                       }
                   const lastUpdated = user.updatedAt
-                    ? new Date(user.updatedAt).toLocaleDateString("en-PH", {
+                    ? manilaDate(user.updatedAt, "en-PH", {
                         month: "short",
                         day: "numeric",
                         year: "numeric",
@@ -495,7 +496,7 @@ export default function AccessControlClient({
             {
               label: "Last Updated",
               value: detailUser.updatedAt
-                ? new Date(detailUser.updatedAt).toLocaleDateString("en-PH", {
+                ? manilaDate(detailUser.updatedAt, "en-PH", {
                     month: "short",
                     day: "numeric",
                     year: "numeric",

@@ -10,6 +10,9 @@ import {
   resolveStudentRequest,
 } from "@/lib/facilitator/appeal-actions"
 import { deriveApprovePlan, type ApprovePlan } from "@/lib/admin/student-request-plan"
+import type { FlagReason } from "@/lib/attendance/flag-reasons"
+import { UNREADABLE_FLAGS, parseFlagCodes } from "@/lib/attendance/flag-clear"
+import { fetchFlagClearances, type FlagClearance } from "@/lib/attendance/session-detail"
 
 /** A student request (`appeal`) as the admin's Student Requests page shows it. */
 export interface AdminStudentRequestRow {
@@ -32,6 +35,14 @@ export interface AdminStudentRequestRow {
   canDecide: boolean
   /** What approving will do (same rules as the facilitator's My Students screen). */
   plan: ApprovePlan
+  /** The session the request is about, if any. */
+  attendanceSessionId: string | null
+  /** That session's current flags (staff wording). */
+  activeFlags: FlagReason[]
+  /** Flags cleared earlier on that session, oldest first. */
+  flagClearances: FlagClearance[]
+  /** Flag explanations: the flag codes it explains; null = all of them. */
+  flagCodes: string[] | null
 }
 
 const OPEN_CODES = new Set(["pending", "open", "under_review"])
@@ -55,11 +66,11 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
     .select(
       `
         appeal_id, title, details, resolution_note, requested_time_in, requested_time_out, created_at,
-        attendance_session_id,
+        attendance_session_id, flag_codes,
         appeal_status:appeal_status_id (code, name),
         appeal_type:appeal_type_id (code, name),
         attendance_session:attendance_session_id (
-          started_at, ended_at,
+          started_at, ended_at, flag_reasons,
           attendance_session_status:attendance_session_status_id (code)
         ),
         enrollment:enrollment_id (
@@ -90,11 +101,13 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
     requested_time_out: string | null
     created_at: string
     attendance_session_id: string | null
+    flag_codes: string[] | null
     appeal_status: { code: string; name: string } | null
     appeal_type: { code: string; name: string } | null
     attendance_session: {
       started_at: string | null
       ended_at: string | null
+      flag_reasons: FlagReason[] | null
       attendance_session_status: { code: string } | null
     } | null
     enrollment: {
@@ -108,7 +121,19 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
     } | null
   }
 
-  const rows = ((data ?? []) as unknown as AppealDbRow[]).map((a) => {
+  const appeals = (data ?? []) as unknown as AppealDbRow[]
+  let clearances: Record<string, FlagClearance[]> = {}
+  try {
+    clearances = await fetchFlagClearances(
+      service,
+      appeals.map((a) => a.attendance_session_id).filter((id): id is string => !!id)
+    )
+  } catch (err) {
+    console.error("[getAllStudentRequests] flag history failed", err)
+    return { ok: false, error: "Failed to load student requests." }
+  }
+
+  const rows = appeals.map((a) => {
     const section = a.enrollment?.section
     return {
       appealId: a.appeal_id,
@@ -147,6 +172,10 @@ export async function getAllStudentRequests(): Promise<StudentRequestsResult> {
           : null,
         studentIsLeader: Boolean(a.enrollment?.is_student_leader),
       }),
+      attendanceSessionId: a.attendance_session_id,
+      activeFlags: a.attendance_session?.flag_reasons ?? [],
+      flagClearances: a.attendance_session_id ? clearances[a.attendance_session_id] ?? [] : [],
+      flagCodes: a.flag_codes ?? null,
     }
   })
 
@@ -165,13 +194,17 @@ export async function adminDecideStudentRequest(
   appealId: string,
   decision: "approved" | "rejected",
   resolutionNote: string,
-  options: { clearFlag?: boolean } = {}
+  // Flag explanations: the flag codes the admin ticked to clear ([] = keep them all).
+  options: { clearFlagCodes?: string[] } = {}
 ): Promise<DecideResult> {
   const role = await getAppUserRole()
   if (role !== "admin") return { ok: false, error: "Unauthorized." }
 
   const note = resolutionNote.trim()
   if (note.length > 1000) return { ok: false, error: "Note must be at most 1000 characters." }
+
+  const clearCodes = parseFlagCodes(options.clearFlagCodes ?? [])
+  if (!clearCodes) return { ok: false, error: UNREADABLE_FLAGS }
 
   const service = createSupabaseServiceClient()
   const { data, error } = await service
@@ -282,7 +315,8 @@ export async function adminDecideStudentRequest(
 
   return finish(
     await approveRequestWithCorrection(appealId, {
-      action: plan.kind === "flag" ? (options.clearFlag ? "clear_flag" : "none") : plan.kind,
+      action: plan.kind === "flag" ? (clearCodes.length > 0 ? "clear_flag" : "none") : plan.kind,
+      flagCodes: plan.kind === "flag" && clearCodes.length > 0 ? clearCodes : undefined,
       attendanceSessionId: a.attendance_session_id,
       sessionDate: plan.date,
       timeIn: plan.timeIn,

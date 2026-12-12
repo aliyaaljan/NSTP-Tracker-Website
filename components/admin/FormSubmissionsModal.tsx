@@ -1,5 +1,6 @@
 "use client"
 
+import { manilaDate } from "@/lib/time/manila"
 import { useEffect, useState, useTransition } from "react"
 import {
   getFormSubmissionsForAdmin,
@@ -21,14 +22,13 @@ const STATUS_STYLE: Record<
 }
 
 function formatSubmittedAt(iso: string | null): string {
-  if (!iso) return "—"
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return "—"
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  })
+  return (
+    manilaDate(iso, "en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }) || "—"
+  )
 }
 
 export default function FormSubmissionsModal({

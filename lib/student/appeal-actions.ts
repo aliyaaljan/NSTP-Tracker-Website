@@ -1,9 +1,17 @@
 "use server"
 
+import { manilaDate } from "@/lib/time/manila"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { lookupId } from "@/lib/lookups"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import type { StructuredCorrection } from "@/lib/student/time-correction"
+import {
+  EXPLAIN_APPEAL_SELECT,
+  checkExplainCodes,
+  toExplainRequests,
+  type EmbeddedExplainAppeal,
+} from "@/lib/student/flag-explain"
+import type { FlagReason } from "@/lib/attendance/flag-reasons"
 import {
   notifyAdviserOnAppeal,
   notifyAdviserOnAppealCanceled,
@@ -24,6 +32,51 @@ type RequestAttachment = {
   file_size_byte: number
 }
 
+type ServerClient = Awaited<ReturnType<typeof createSupabaseServerClient>>
+
+/**
+ * The flag codes to store on a request (Step 11b). null unless it explains a
+ * flagged session (a linked session, no new times). An explanation must name at
+ * least one flag still on the session, and none already in another request
+ * waiting for review (`excludeAppealId` is the request being edited). Read with
+ * the student's own client, so RLS limits it to their sessions and requests.
+ */
+async function flagCodesToStore(
+  supabase: ServerClient,
+  enrollmentId: string,
+  structured: StructuredCorrection,
+  excludeAppealId: string | null
+): Promise<{ ok: true; flagCodes: string[] | null } | { ok: false; error: string }> {
+  const sessionId = structured.attendanceSessionId
+  if (!sessionId || structured.requestedTimeIn || structured.requestedTimeOut) {
+    return { ok: true, flagCodes: null }
+  }
+
+  const { data, error } = await supabase
+    .from("attendance_session")
+    .select(`enrollment_id, flag_reasons, ${EXPLAIN_APPEAL_SELECT}`)
+    .eq("attendance_session_id", sessionId)
+    .maybeSingle()
+  if (error) throw error
+
+  const session = data as unknown as {
+    enrollment_id: string
+    flag_reasons: FlagReason[] | null
+    appeal: EmbeddedExplainAppeal[] | null
+  } | null
+  if (!session || session.enrollment_id !== enrollmentId) {
+    return { ok: false, error: "That session couldn't be found. Reload and try again." }
+  }
+
+  const check = checkExplainCodes(
+    structured.flagCodes,
+    session.flag_reasons ?? [],
+    toExplainRequests(session.appeal),
+    excludeAppealId
+  )
+  return check.ok ? { ok: true, flagCodes: check.codes } : check
+}
+
 // fetch all the requests for a student
 export async function getStudentRequests(
   enrollmentId: string
@@ -41,6 +94,7 @@ export async function getStudentRequests(
           attendance_session_id,
           requested_time_in,
           requested_time_out,
+          flag_codes,
           leader_role_expires_at,
           resolution_note,
           created_at,
@@ -64,22 +118,23 @@ export async function getStudentRequests(
         title: app.title || "Request",
         body: app.details || "",
         status: uiStatus,
+        statusCode: app.appeal_status?.code ?? "",
         note: app.resolution_note
           ? `Adviser's Note: ${app.resolution_note}`
           : `Adviser's Note: ${uiStatus}`,
-        date: new Date(app.created_at).toLocaleDateString("en-US", {
+        date: manilaDate(app.created_at, "en-US", {
           month: "long",
           day: "numeric",
           year: "numeric",
         }),
-        lastEdited:
-          app.updated_at !== app.created_at
-            ? new Date(app.updated_at).toLocaleString()
-            : null,
+        // ISO; the request view shows it as a Manila date
+        lastEdited: app.updated_at !== app.created_at ? app.updated_at : null,
         attachments: app.appeal_attachment ?? [],
         attendanceSessionId: app.attendance_session_id ?? null,
         requestedTimeIn: app.requested_time_in ?? null,
         requestedTimeOut: app.requested_time_out ?? null,
+        // flag explanations: the flags it explains; null = every flag (older requests)
+        flagCodes: (app.flag_codes as string[] | null) ?? null,
         leaderRoleExpiresAt: app.leader_role_expires_at ?? null,
       }
     })
@@ -112,6 +167,9 @@ export async function submitStudentRequest(
       }
     }
 
+    const flags = await flagCodesToStore(supabase, enrollmentId, structured, null)
+    if (!flags.ok) return { ok: false, error: flags.error }
+
     const openStatusId = await lookupId("appeal_status", "pending")
 
     const { data, error } = await supabase
@@ -126,6 +184,7 @@ export async function submitStudentRequest(
         attendance_session_id: structured.attendanceSessionId ?? null,
         requested_time_in: structured.requestedTimeIn ?? null,
         requested_time_out: structured.requestedTimeOut ?? null,
+        flag_codes: flags.flagCodes,
         leader_role_expires_at: leaderRoleExpiresAt ?? null,
       })
       .select("appeal_id")
@@ -188,7 +247,7 @@ export async function updateStudentRequest(
 
     const { data: existingAppeal, error: fetchError } = await service
       .from("appeal")
-      .select("requester_user_id, appeal_status_id")
+      .select("requester_user_id, appeal_status_id, enrollment_id")
       .eq("appeal_id", appealId)
       .maybeSingle()
 
@@ -217,10 +276,19 @@ export async function updateStudentRequest(
       updated_at: new Date().toISOString(),
     }
     if (structured) {
+      const flags = await flagCodesToStore(
+        supabase,
+        existingAppeal.enrollment_id,
+        structured,
+        appealId
+      )
+      if (!flags.ok) return { ok: false, error: flags.error }
+
       updatePayload.attendance_session_id =
         structured.attendanceSessionId ?? null
       updatePayload.requested_time_in = structured.requestedTimeIn ?? null
       updatePayload.requested_time_out = structured.requestedTimeOut ?? null
+      updatePayload.flag_codes = flags.flagCodes
     }
     if (leaderRoleExpiresAt !== undefined) {
       updatePayload.leader_role_expires_at = leaderRoleExpiresAt

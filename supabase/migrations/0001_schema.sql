@@ -302,6 +302,11 @@ create table appeal (
   resolution_note          text,
   resolved_by_user_id      uuid references app_user(app_user_id),
   resolved_at              timestamptz,
+  -- Flag explanations only (a request linked to a session, no requested times):
+  -- the flag codes it explains. null = every flag on the session (requests sent
+  -- before students could pick flags). Clearing on approval follows the
+  -- facilitator's ticks, not this list (clear_session_flag_codes, 0005).
+  flag_codes               text[],
   created_at               timestamptz not null default now(),
   updated_at               timestamptz not null default now()
 );
@@ -680,14 +685,15 @@ create index if not exists audit_log_created_at_idx   on audit_log(created_at de
 create index if not exists audit_log_actor_idx        on audit_log(actor_user_id);
 create index if not exists audit_log_table_record_idx on audit_log(table_name, record_id);
 
--- Value formatter used by the readable view.
+-- Value formatter used by the readable view. Timestamps show in Manila time
+-- (2026-12-11: the DB clock zone is UTC, and the app shows Manila everywhere).
 create or replace function public.fn_format_audit_value(p_value text, p_type text)
 returns text language plpgsql
 set search_path = public, pg_temp as $$
 begin
   if p_value is null then return 'empty'; end if;
   case p_type
-    when 'timestamp' then return to_char(p_value::timestamptz, 'Mon DD, YYYY HH12:MI AM');
+    when 'timestamp' then return to_char(p_value::timestamptz at time zone 'Asia/Manila', 'Mon DD, YYYY HH12:MI AM');
     when 'boolean'   then return case p_value when 'true' then 'yes' when 'false' then 'no' else p_value end;
     else return p_value;
   end case;

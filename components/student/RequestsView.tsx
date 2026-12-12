@@ -2,7 +2,9 @@
 
 "use client"
 
-import { useEffect, useState, useTransition, useRef } from "react"
+import { manilaDate, manilaTime, manilaToday, manilaTodayKey } from "@/lib/time/manila"
+import { Suspense, useEffect, useState, useTransition, useRef } from "react"
+import { usePathname, useSearchParams } from "next/navigation"
 import { Montserrat } from "next/font/google"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
 import ProfilePill from "@/components/shared/StudentProfilePill"
@@ -15,10 +17,23 @@ import {
   cancelStudentRequest,
 } from "@/lib/student/appeal-actions"
 import {
+  getMyAttendanceHistory,
   getMySessionsForRequest,
+  type AttendanceHistoryRow,
   type RequestSessionOption,
 } from "@/lib/student/attendance-history-actions"
 import TimeCorrectionFields from "@/components/student/TimeCorrectionFields"
+import SessionDetailsModal from "@/components/shared/attendance/SessionDetailsModal"
+import { FlagStatusTag } from "@/components/shared/attendance/FlagStatusTag"
+import {
+  EXPLAIN_OUTCOME_LABELS,
+  EXPLAIN_OUTCOME_TONES,
+  explainLinkTarget,
+  explainOutcomes,
+  explainPrompt,
+  explainTitle,
+  sessionExplainSummary,
+} from "@/lib/student/flag-explain"
 import {
   EMPTY_TIME_CORRECTION,
   buildStructuredCorrection,
@@ -26,6 +41,7 @@ import {
   type StructuredCorrection,
   type TimeCorrectionState,
 } from "@/lib/student/time-correction"
+import { saveRequestDraft, takeRequestDraft } from "@/lib/student/request-draft"
 import { createClient } from "@/lib/client"
 import { AdminFilterPanel } from "@/components/shared/AdminFilterPanel"
 import {
@@ -48,7 +64,7 @@ import {
 import LoadingPage from "@/components/shared/LoadingPage"
 import { useStudent } from "@/app/student/StudentContext"
 import { IconUpload } from "@tabler/icons-react"
-import { format, formatDate } from "date-fns"
+import { formatDate } from "date-fns"
 
 const MAX_NUM_ATTACHMENT = 1
 
@@ -128,10 +144,15 @@ interface RequestItem {
   attendanceSessionId?: string | null
   requestedTimeIn?: string | null
   requestedTimeOut?: string | null
+  // Flag explanations: the flag codes it explains; null = every flag (older requests)
+  flagCodes?: string[] | null
+  statusCode?: string // appeal_status code (pending, under_review, approved, …)
   leaderRoleExpiresAt?: string | null
 }
 
 const LEADER_ROLE_TRANSFER_CODE = "leader role transfer"
+const HOUR_ADJUSTMENT_CODE = "hour adjustment"
+const DEFAULT_BODY_PLACEHOLDER = "Describe your request or concern..."
 
 function getLeaderValidUntilError(value: string, termRange: { start_date: string; end_date: string } | null): string {
   if (!value) return ""
@@ -148,15 +169,18 @@ function getLeaderValidUntilError(value: string, termRange: { start_date: string
   const isRealDate = !isNaN(d.getTime()) && d.getUTCFullYear() === year && d.getUTCMonth() + 1 === month && d.getUTCDate() === day
   if (!isRealDate) return "Please enter a valid date."
 
-  const today = format(new Date(), "yyyy-MM-dd")
+  const today = manilaTodayKey()
   if (value < today) return "Date can't be in the past."
 
   if (termRange) {
     if (value < termRange.start_date || value > termRange.end_date) {
       return `Date must be within the current term (${formatDate(termRange.start_date, "MMM dd, yyyy")} to ${formatDate(termRange.end_date, "MMM dd, yyyy")}).`
     }
-  } else if (year < new Date().getFullYear() || year >  new Date().getFullYear() + 1) {
-    return `Year must be between ${new Date().getFullYear()} and ${new Date().getFullYear() + 1}.`
+  } else {
+    const thisYear = manilaToday().getFullYear()
+    if (year < thisYear || year > thisYear + 1) {
+      return `Year must be between ${thisYear} and ${thisYear + 1}.`
+    }
   }
 
   return ""
@@ -227,10 +251,65 @@ function StatusBadge({ status }: { status: RequestItem["status"] }) {
   )
 }
 
+/**
+ * "Explains:" on a flag explanation that can no longer be edited (Step 11b):
+ * each flag it explained and what became of it. Older requests, sent before
+ * students picked flags, explain every flag on the session.
+ */
+function ExplainsList({ request, session }: { request: RequestItem; session: RequestSessionOption }) {
+  if (!request.attendanceSessionId || request.requestedTimeIn || request.requestedTimeOut) return null
+  const outcomes = explainOutcomes(
+    request.flagCodes,
+    request.statusCode ?? "",
+    [...new Set(session.flags.map((f) => f.code))]
+  )
+  return (
+    <div style={{ width: "100%", minWidth: 0 }}>
+      <span style={{ fontWeight: 700 }}>Explains:</span>{" "}
+      {outcomes === null ? (
+        "all flags on this session"
+      ) : (
+        <ul style={{ listStyle: "none", margin: "4px 0 0", padding: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+          {outcomes.map((o) => (
+            <li
+              key={o.code}
+              style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2px 8px", wordBreak: "break-word" }}
+            >
+              <span style={{ fontWeight: 600 }}>{o.label}</span>
+              <FlagStatusTag tone={EXPLAIN_OUTCOME_TONES[o.outcome]}>
+                {EXPLAIN_OUTCOME_LABELS[o.outcome]}
+              </FlagStatusTag>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// Deep links (Concern 1 Step 8b) read the URL with useSearchParams, which needs
+// a Suspense boundary for the build's static pass.
+//   ?scenario=flag&session=<id> — "Explain this flag": Send Request, pre-filled
+//   ?request=<id>                — open one of the student's requests
 export default function RequestsView() {
+  return (
+    <Suspense fallback={<RequestsFallback />}>
+      <RequestsViewContent />
+    </Suspense>
+  )
+}
+
+function RequestsFallback() {
+  const { isLeader } = useStudent()
+  return <LoadingPage Sidebar={() => <StudentSidebar isLeader={isLeader} />} />
+}
+
+function RequestsViewContent() {
   // Use StudentContext instead of fetching locally
   const { isLeader: isCurrentUserLeader, isLoading: contextLoading } =
     useStudent()
+  const searchParams = useSearchParams()
+  const pathname = usePathname()
 
   const [showModal, setShowModal] = useState(false)
   const [showWithdrawConfirm, setShowWithdrawConfirm] = useState(false)
@@ -255,6 +334,9 @@ export default function RequestsView() {
   const [timeCorrection, setTimeCorrection] = useState<TimeCorrectionState>(
     EMPTY_TIME_CORRECTION
   )
+  // Set when a saved draft (see saveRequestDraft) had attachments, which can't
+  // be stored — the restored form asks the student to re-attach them.
+  const [draftNeedsFiles, setDraftNeedsFiles] = useState(false)
   const [editTimeCorrection, setEditTimeCorrection] =
     useState<TimeCorrectionState>(EMPTY_TIME_CORRECTION)
   const [editFiles, setEditFiles] = useState<
@@ -285,6 +367,18 @@ export default function RequestsView() {
   const [editTypeId, setEditTypeId] = useState<string>("")
   const [selectedTypeId, setSelectedTypeId] = useState<string>("")
   const [uploadZoneHover, setUploadZoneHover] = useState(false)
+  // "View session details" from the review modal (shared Session details pop-up).
+  const [detailSession, setDetailSession] = useState<AttendanceHistoryRow | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  // The deep link (URL query) already handled, so a list refresh doesn't replay it.
+  const handledLinkRef = useRef<string | null>(null)
+  const requestsRef = useRef<RequestItem[]>([])
+  // The title last filled in from the ticked flags; while the title still equals
+  // it (the student hasn't edited it), ticking other flags updates it (Step 11b).
+  const formAutoTitleRef = useRef<string | null>(null)
+  const editAutoTitleRef = useRef<string | null>(null)
+  // The edit form's time-correction seed, to refresh it once the sessions load.
+  const editSeedRef = useRef<string>("")
 
   const isEditable = Boolean(
     selectedRequest &&
@@ -302,7 +396,7 @@ export default function RequestsView() {
   const loadRequests = async (enrollmentId: string) => {
     const res = await getStudentRequests(enrollmentId)
     if (res.ok) {
-      console.log("requests:", res.data)
+      requestsRef.current = res.data
       setRequests(res.data)
     }
   }
@@ -326,12 +420,24 @@ export default function RequestsView() {
         }
         if (data) {
           setRequestTypes(data)
-          if (data.length > 0) setFormTypeId(data[0].appeal_type_id)
+          // Back from "View history" on the request form: reopen it filled in.
+          const draft = takeRequestDraft()
+          if (draft && data.some((t) => t.appeal_type_id === draft.formTypeId)) {
+            setFormTypeId(draft.formTypeId)
+            setFormTitle(draft.title)
+            setFormBody(draft.body)
+            setLeaderValidUntil(draft.leaderValidUntil)
+            setTimeCorrection(draft.timeCorrection)
+            setDraftNeedsFiles(draft.fileCount > 0)
+            setShowModal(true)
+          } else if (data.length > 0) {
+            setFormTypeId(data[0].appeal_type_id)
+          }
         }
       })
 
     getStudentDashboard()
-      .then((res) => {
+      .then(async (res) => {
         if (cancelled) return
         if (res.ok) {
           setProfile({
@@ -340,7 +446,8 @@ export default function RequestsView() {
             sectionName: res.data.sectionName ?? "",
             avatarUrl: res.data.avatarUrl ?? null,
           })
-          if (res.data.enrollmentId) loadRequests(res.data.enrollmentId)
+          // Awaited so the page (and a ?request= / ?scenario= link) sees the list.
+          if (res.data.enrollmentId) await loadRequests(res.data.enrollmentId)
         }
       })
       .catch((err) => {
@@ -422,17 +529,30 @@ export default function RequestsView() {
   }, [profile.enrollmentId, supabase])
 
   // Seed the edit modal's time-correction state once per open, inferring the
-  // scenario from the stored session/times. inferTimeCorrectionState doesn't need
-  // sessionOptions, so we key only on selectedRequest to avoid clobbering edits
-  // when the session list arrives.
+  // scenario from the stored session/times. Keyed on selectedRequest so the
+  // student's edits aren't clobbered when the session list refreshes.
   useEffect(() => {
     if (!selectedRequest) return
-    setEditTimeCorrection(
-      inferTimeCorrectionState(selectedRequest, sessionOptions)
-    )
+    const seed = inferTimeCorrectionState(selectedRequest, sessionOptions)
+    setEditTimeCorrection(seed)
+    editSeedRef.current = JSON.stringify(seed)
+    editAutoTitleRef.current = flagTitleFor(seed)
     setEditNewFiles([])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedRequest])
+
+  // A flag explanation's ticks depend on the session's current flags, which load
+  // after the modal opens: re-seed once they arrive, unless the student already
+  // changed something.
+  useEffect(() => {
+    if (!selectedRequest || sessionsLoading) return
+    const seed = inferTimeCorrectionState(selectedRequest, sessionOptions)
+    const before = editSeedRef.current // read now: the updater below may run later
+    setEditTimeCorrection((prev) => (JSON.stringify(prev) === before ? seed : prev))
+    editSeedRef.current = JSON.stringify(seed)
+    editAutoTitleRef.current = flagTitleFor(seed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionsLoading])
 
   const counts = {
     Approved: requests.filter(
@@ -566,6 +686,7 @@ export default function RequestsView() {
         setTimeCorrection(EMPTY_TIME_CORRECTION)
         setLeaderValidUntil("")
         setLeaderValidUntilError("")
+        setDraftNeedsFiles(false)
         setShowModal(false)
         addToast("Your request has been submitted successfully.", "success")
       } else {
@@ -772,7 +893,7 @@ export default function RequestsView() {
     if (value.includes("T") || (value.includes("-") && value.length > 8)) {
       const d = new Date(value)
       if (!isNaN(d.getTime())) {
-        return d.toLocaleTimeString("en-US", {
+        return manilaTime(d, "en-US", {
           hour: "numeric",
           minute: "2-digit",
           hour12: true,
@@ -948,6 +1069,143 @@ export default function RequestsView() {
     addToast(message, "error")
   }
 
+  // Open one request in the Review modal (row click and ?request= links).
+  function openRequest(request: RequestItem) {
+    setSelectedRequest(request)
+    setShowWithdrawConfirm(false)
+    setEditTitle(request.title)
+    setEditBody(request.body)
+    setEditFiles(request.attachments ?? [])
+    setEditLeaderValidUntil(request.leaderRoleExpiresAt ?? "")
+    setEditLeaderValidUntilError("")
+
+    // Find the UUID that matches string name
+    const matchingType = requestType.find((t) => t.name === request.type)
+    setEditTypeId(
+      matchingType
+        ? matchingType.appeal_type_id
+        : requestType[0]?.appeal_type_id || ""
+    )
+  }
+
+  // The shared Session details pop-up for the request's session.
+  async function openSessionDetails(sessionId: string) {
+    setDetailLoading(true)
+    try {
+      const res = await getMyAttendanceHistory()
+      if (!res.ok) {
+        showError(res.error)
+        return
+      }
+      const row = res.data.find((r) => r.session_id === sessionId)
+      if (row) setDetailSession(row)
+      else showError("That session couldn't be found.")
+    } catch (err) {
+      console.error("[RequestsView] getMyAttendanceHistory failed", err)
+      showError("Failed to load the session. Please try again.")
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  // Deep links (see RequestsView above). Runs once the request types and the
+  // student's requests have loaded, then cleans the URL.
+  const deepLinkKey = searchParams.toString()
+  useEffect(() => {
+    if (loading || requestType.length === 0) return
+    const scenario = searchParams.get("scenario")
+    const sessionParam = searchParams.get("session")
+    const requestParam = searchParams.get("request")
+    if (!requestParam && scenario !== "flag") return
+
+    // Native history API (Next syncs useSearchParams with it): no server
+    // round-trip, so it can't be dropped like router.replace was while the
+    // form's session-picker server action was still in flight.
+    const clearUrl = () => window.history.replaceState(null, "", pathname)
+
+    // A server action started before the URL was cleared can put the handled
+    // link back in the URL when it finishes. Don't replay it (that reopened the
+    // form after "View request →"); just clear it again. The same link is only
+    // followed again on purpose from the Session details pop-up on this page.
+    if (handledLinkRef.current === deepLinkKey && !detailSession) {
+      clearUrl()
+      return
+    }
+    handledLinkRef.current = deepLinkKey
+    setDetailSession(null) // a link followed from a Session details pop-up on this page
+
+    if (requestParam) {
+      const r = requestsRef.current.find((x) => x.id === requestParam)
+      if (r) {
+        setShowModal(false)
+        openRequest(r)
+      } else {
+        showError("That request couldn't be found.")
+      }
+      clearUrl()
+      return
+    }
+
+    // ?scenario=flag&session=<id>
+    ;(async () => {
+      let options: RequestSessionOption[] = []
+      try {
+        const res = await getMySessionsForRequest()
+        if (res.ok) {
+          options = res.data
+          setSessionOptions(options)
+        }
+      } catch (err) {
+        // still open the form; the picker loads again when it opens
+        console.error("[RequestsView] getMySessionsForRequest failed", err)
+      }
+
+      // Where the link lands (Step 11b): the form ticking the linked flag (&flag=)
+      // or every flag the student can explain; the waiting request when that flag
+      // (or every flag) was already sent.
+      const flagged = options.find((s) => s.sessionId === sessionParam && s.isFlagged)
+      const target = flagged
+        ? explainLinkTarget(
+            sessionExplainSummary(flagged.flags, flagged.requests ?? []),
+            searchParams.get("flag")
+          )
+        : null
+
+      if (target?.kind === "request") {
+        const r = requestsRef.current.find((x) => x.id === target.appealId)
+        if (r) {
+          setShowModal(false)
+          openRequest(r)
+          addToast("You already sent this explanation. It's waiting for review.", "success")
+          clearUrl()
+          return
+        }
+      }
+
+      const hourType = requestType.find((t) => t.code === HOUR_ADJUSTMENT_CODE)
+      if (hourType) setFormTypeId(hourType.appeal_type_id)
+      // A session with no flags now opens the scenario with nothing picked.
+      const codes = target?.kind === "form" ? target.codes : []
+      setTimeCorrection({
+        ...EMPTY_TIME_CORRECTION,
+        scenario: "flag",
+        sessionId: flagged?.sessionId ?? "",
+        flagCodes: codes,
+      })
+      const ticked = flagged ? flagged.flags.filter((f) => codes.includes(f.code)) : []
+      if (flagged && ticked.length > 0) {
+        const auto = explainTitle(ticked, flagged.dateKey)
+        formAutoTitleRef.current = auto
+        // keep a title restored from a draft
+        setFormTitle((prev) => (prev.trim() ? prev : auto))
+      }
+      setSelectedRequest(null)
+      setShowModal(true)
+      clearUrl()
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, requestType, deepLinkKey])
+
   useEffect(() => {
     function handleClickOutsideRequestFilter(event: MouseEvent) {
       if (
@@ -972,6 +1230,70 @@ export default function RequestsView() {
     requestType.find((t) => t.appeal_type_id === editTypeId)?.name ?? ""
   const editIsTimeRequest = editSelectedTypeName === "Hour Adjustment"
   const editIsLeaderRoleTransfer = requestType.find((t) => t.appeal_type_id === editTypeId)?.code === LEADER_ROLE_TRANSFER_CODE
+
+  // Explaining flags: the Details prompt asks about the ticked flags (one flag:
+  // its question; several: "Answer the question under each flag you ticked.").
+  const isFlagExplanation = isTimeRequest && timeCorrection.scenario === "flag"
+  const formBodyPlaceholder = isFlagExplanation
+    ? explainPrompt(timeCorrection.flagCodes ?? [])
+    : DEFAULT_BODY_PLACEHOLDER
+
+  // The title a flag explanation gets from its ticked flags ("Off-site time-in ·
+  // Dec 10", "2 flags · Jul 12"); null when nothing is ticked.
+  function flagTitleFor(tc: TimeCorrectionState): string | null {
+    if (tc.scenario !== "flag" || !tc.sessionId) return null
+    const s = sessionOptions.find((o) => o.sessionId === tc.sessionId)
+    const ticked = s ? s.flags.filter((f) => (tc.flagCodes ?? []).includes(f.code)) : []
+    return s && ticked.length > 0 ? explainTitle(ticked, s.dateKey) : null
+  }
+
+  // Fill the title from the ticks while it is empty or still the last filled-in one.
+  function autoTitle(
+    next: TimeCorrectionState,
+    title: string,
+    setTitle: (t: string) => void,
+    ref: React.MutableRefObject<string | null>
+  ) {
+    const auto = flagTitleFor(next)
+    if (auto && (!title.trim() || title === ref.current)) {
+      setTitle(auto)
+      ref.current = auto
+    }
+  }
+
+  function handleTimeCorrectionChange(next: TimeCorrectionState) {
+    setTimeCorrection(next)
+    autoTitle(next, formTitle, setFormTitle, formAutoTitleRef)
+  }
+
+  function handleEditTimeCorrectionChange(next: TimeCorrectionState) {
+    setEditTimeCorrection(next)
+    autoTitle(next, editTitle, setEditTitle, editAutoTitleRef)
+  }
+
+  // A flag's "View request →" inside a form: show that request instead.
+  function openRequestById(appealId: string) {
+    const r = requestsRef.current.find((x) => x.id === appealId)
+    if (!r) {
+      showError("That request couldn't be found.")
+      return
+    }
+    setShowModal(false)
+    openRequest(r)
+  }
+
+  // The edit picker keeps the request's own session listed (e.g. after its flag
+  // was cleared) while the student stays on the request's original scenario.
+  const editOriginalScenario = selectedRequest
+    ? inferTimeCorrectionState(selectedRequest, sessionOptions).scenario
+    : ""
+  const editKeepSessionId =
+    selectedRequest && editTimeCorrection.scenario === editOriginalScenario
+      ? selectedRequest.attendanceSessionId ?? null
+      : null
+  const selectedRequestSession = selectedRequest?.attendanceSessionId
+    ? sessionOptions.find((s) => s.sessionId === selectedRequest.attendanceSessionId)
+    : undefined
 
   function sortWithOthersLast<T extends { name: string }>(types: T[]): T[] {
     return [...types].sort((a, b) => {
@@ -1904,24 +2226,7 @@ export default function RequestsView() {
                     <div
                       key={request.id}
                       className="request-item"
-                      onClick={() => {
-                        setSelectedRequest(request)
-                        setEditTitle(request.title)
-                        setEditBody(request.body)
-                        setEditFiles(request.attachments ?? [])
-                        setEditLeaderValidUntil(request.leaderRoleExpiresAt ?? "")
-                        setEditLeaderValidUntilError("")
-
-                        // Find the UUID that matches string name
-                        const matchingType = requestType.find(
-                          (t) => t.name === request.type
-                        )
-                        setEditTypeId(
-                          matchingType
-                            ? matchingType.appeal_type_id
-                            : requestType[0]?.appeal_type_id || ""
-                        )
-                      }}
+                      onClick={() => openRequest(request)}
                       style={{
                         position: "relative",
                         paddingLeft: 34,
@@ -2220,6 +2525,23 @@ export default function RequestsView() {
                 scrollbarColor: "#CFCFCB transparent",
               }}
             >
+              {draftNeedsFiles && formFiles.length === 0 && (
+                <div
+                  role="status"
+                  style={{
+                    marginBottom: 16,
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    background: "#FFF4D6",
+                    border: "1px solid #D4A840",
+                    color: "#8B5E1A",
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  Draft restored — please re-attach your file(s).
+                </div>
+              )}
               <div style={{ marginBottom: 16 }}>
                 <label
                   style={{
@@ -2327,8 +2649,8 @@ export default function RequestsView() {
                     type="date"
                     className="input-field"
                     value={leaderValidUntil}
-                    min={new Date().toISOString().split("T")[0]}
-                    max={termRange?.end_date ?? `${new Date().getFullYear() + 1}-12-31`}
+                    min={manilaTodayKey()}
+                    max={termRange?.end_date ?? `${manilaToday().getFullYear() + 1}-12-31`}
                     onChange={(e) => {
                       const value = e.target.value
                       setLeaderValidUntil(value)
@@ -2356,8 +2678,19 @@ export default function RequestsView() {
                 <TimeCorrectionFields
                   sessions={sessionOptions}
                   value={timeCorrection}
-                  onChange={setTimeCorrection}
+                  onChange={handleTimeCorrectionChange}
+                  onOpenRequest={openRequestById}
                   loading={sessionsLoading}
+                  onHistoryLinkClick={() =>
+                    saveRequestDraft({
+                      formTypeId,
+                      title: formTitle,
+                      body: formBody,
+                      leaderValidUntil,
+                      timeCorrection,
+                      fileCount: formFiles.length,
+                    })
+                  }
                 />
               )}
 
@@ -2379,7 +2712,7 @@ export default function RequestsView() {
                   className="input-field"
                   value={formBody}
                   onChange={(e) => setFormBody(e.target.value)}
-                  placeholder="Describe your request or concern..."
+                  placeholder={formBodyPlaceholder}
                   rows={4}
                   maxLength={500}
                   required
@@ -2599,6 +2932,7 @@ export default function RequestsView() {
                   setTimeCorrection(EMPTY_TIME_CORRECTION)
                   setLeaderValidUntil("")
                   setLeaderValidUntilError("")
+                  setDraftNeedsFiles(false)
                   if (requestType.length > 0) {
                     setFormTypeId(requestType[0].appeal_type_id)
                   }
@@ -2867,8 +3201,8 @@ export default function RequestsView() {
                     className="input-field"
                     value={editLeaderValidUntil}
                     disabled={!isEditable}
-                    min={new Date().toISOString().split("T")[0]}
-                    max={termRange?.end_date ?? `${new Date().getFullYear()}-12-31`}
+                    min={manilaTodayKey()}
+                    max={termRange?.end_date ?? `${manilaToday().getFullYear()}-12-31`}
                     onChange={(e) => {
                       const value = e.target.value
                       setEditLeaderValidUntil(value)
@@ -2909,9 +3243,66 @@ export default function RequestsView() {
                   <TimeCorrectionFields
                     sessions={sessionOptions}
                     value={editTimeCorrection}
-                    onChange={setEditTimeCorrection}
+                    onChange={handleEditTimeCorrectionChange}
                     loading={sessionsLoading}
+                    keepSessionId={editKeepSessionId}
+                    editingRequestId={selectedRequest.id}
+                    onOpenRequest={openRequestById}
+                    showFlagChecklist={isEditable}
                   />
+                </div>
+              )}
+
+              {/* The session this request is about, with its full details */}
+              {selectedRequest.attendanceSessionId && (selectedRequestSession || sessionsLoading) && (
+                <div
+                  style={{
+                    marginBottom: 16,
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "#F6F5EF",
+                    fontSize: 12.5,
+                    color: C.textDark,
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "6px 12px",
+                  }}
+                >
+                  <span style={{ minWidth: 0, wordBreak: "break-word" }}>
+                    <span style={{ fontWeight: 700 }}>Session:</span>{" "}
+                    {selectedRequestSession
+                      ? `${selectedRequestSession.dateLabel} · ${selectedRequestSession.timeInLabel}${
+                          selectedRequestSession.timeOut ? `–${selectedRequestSession.timeOutLabel}` : ""
+                        } · ${selectedRequestSession.statusLabel}${
+                          selectedRequestSession.isFlagged ? " · flagged" : ""
+                        }`
+                      : "Loading…"}
+                  </span>
+                  {selectedRequestSession && (
+                    <button
+                      type="button"
+                      onClick={() => openSessionDetails(selectedRequestSession.sessionId)}
+                      disabled={detailLoading}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        color: "#7B1D1D",
+                        fontFamily: "inherit",
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        cursor: detailLoading ? "wait" : "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {detailLoading ? "Loading…" : "View session details →"}
+                    </button>
+                  )}
+                  {!isEditable && selectedRequestSession && (
+                    <ExplainsList request={selectedRequest} session={selectedRequestSession} />
+                  )}
                 </div>
               )}
 
@@ -3246,14 +3637,11 @@ export default function RequestsView() {
               >
                 Last edited:{" "}
                 {selectedRequest.lastEdited
-                  ? new Date(selectedRequest.lastEdited).toLocaleDateString(
-                      "en-US",
-                      {
-                        month: "short",
-                        day: "numeric",
-                        year: "numeric",
-                      }
-                    )
+                  ? manilaDate(selectedRequest.lastEdited, "en-US", {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })
                   : "Not edited yet"}
               </div>
             </div>
@@ -3379,6 +3767,18 @@ export default function RequestsView() {
           </div>
         </div>
       )}
+
+      {/* Above the Review modal (same z-index, later in the page). The wrapper
+          gives the pop-up's header the page font (NstpModal inherits it). */}
+      <div style={{ fontFamily: "'Montserrat', 'Fallback Montserrat', sans-serif" }}>
+        <SessionDetailsModal
+          open={detailSession !== null}
+          onClose={() => setDetailSession(null)}
+          session={detailSession}
+          classLabel={profile.sectionName}
+          isMobile={isMobile}
+        />
+      </div>
 
       {/* saffi - hanggang last div */}
       <div

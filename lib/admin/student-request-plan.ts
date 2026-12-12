@@ -2,7 +2,7 @@
 // Mirrors deriveApplyPlan in app/facilitator/my-students/page.tsx so an admin
 // approval has the same effect as the facilitator's (without manual time edits).
 
-import { manilaHm, manilaYmd } from "@/lib/student/time-correction"
+import { manilaHm, manilaYmd } from "@/lib/time/manila"
 
 export const LEADER_ROLE_TRANSFER_CODE = "leader role transfer"
 
@@ -57,6 +57,12 @@ export function deriveApprovePlan(r: ApprovePlanInput): ApprovePlan {
     }
   }
 
+  // A linked session with no requested times is a flag explanation, whatever
+  // the session's status (checked before "voided", which needs a time-out).
+  if (!hasTimes) {
+    return { ...base, kind: "flag", summary: flagExplanationSummary(r.session?.statusCode ?? null) }
+  }
+
   if (r.session?.statusCode === "voided") {
     return {
       kind: "restore",
@@ -67,21 +73,21 @@ export function deriveApprovePlan(r: ApprovePlanInput): ApprovePlan {
     }
   }
 
-  if (hasTimes) {
-    return {
-      kind: "edit",
-      date: manilaYmd(r.session?.startedAt) || manilaYmd(r.requestedTimeIn),
-      timeIn: manilaHm(r.requestedTimeIn) || manilaHm(r.session?.startedAt),
-      timeOut: manilaHm(r.requestedTimeOut) || manilaHm(r.session?.endedAt),
-      summary: "Approving corrects the recorded time on this session to the requested times.",
-    }
-  }
-
   return {
-    ...base,
-    kind: "flag",
-    summary: "The student is explaining a flagged session. The session still counts.",
+    kind: "edit",
+    date: manilaYmd(r.session?.startedAt) || manilaYmd(r.requestedTimeIn),
+    timeIn: manilaHm(r.requestedTimeIn) || manilaHm(r.session?.startedAt),
+    timeOut: manilaHm(r.requestedTimeOut) || manilaHm(r.session?.endedAt),
+    summary: "Approving corrects the recorded time on this session to the requested times.",
   }
+}
+
+/** The line above Approve for a flag explanation (admin + facilitator). */
+export function flagExplanationSummary(statusCode: string | null): string {
+  const lead = "The student is explaining a flagged session."
+  if (statusCode === "voided") return `${lead} The session stays voided; approving doesn't restore it.`
+  if (statusCode === "open") return `${lead} The session is still in progress.`
+  return `${lead} The session still counts.`
 }
 
 /** "14:05" → "2:05 PM" */

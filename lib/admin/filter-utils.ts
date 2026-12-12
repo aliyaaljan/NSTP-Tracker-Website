@@ -10,6 +10,11 @@ export type FilterGroupDef = {
   optionsPerColumn?: number
   /** When true, selecting an option replaces any other selection in this group. */
   singleSelect?: boolean
+  /**
+   * Show the group as a dropdown button with a scrollable (searchable) list,
+   * for long option lists such as advisers. Works with singleSelect too.
+   */
+  dropdown?: boolean
 }
 
 /** Fields used by {@link buildClassDimensionFilterGroups}. */

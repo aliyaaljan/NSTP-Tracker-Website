@@ -1,11 +1,15 @@
 "use client"
 
 import { useState, useEffect, useRef, useCallback } from "react"
+import Link from "next/link"
 import { Montserrat } from "next/font/google"
 import { QRCodeSVG } from "qrcode.react"
 import StudentSidebar from "@/components/shared/ResponsiveStudentSidebar"
-import ProfilePill from "@/components/shared/StudentProfilePill"
+import AttendanceHeader from "@/components/student/AttendanceHeader"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
 import AttendanceSessionCard from "@/components/shared/AttendanceSessionCard"
+import { FlagHeadsUp } from "@/components/shared/attendance/SessionFlags"
+import type { StudentFlag } from "@/lib/attendance/flag-reasons"
 import { generateQrToken, getMyOpenSession, recordStudentTimeOut, recordLeaderTimeIn, recordLeaderTimeOut } from "@/lib/attendance/qr-actions"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
 import { captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
@@ -15,8 +19,8 @@ import {
 } from "@/lib/attendance/realtime"
 import { playSuccessSound, primeAudio } from "@/lib/attendance/sounds"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
-import { getInitials } from "@/lib/student/dashboard-view"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock, manilaDate, manilaDateKey, manilaDateTime, manilaTime } from "@/lib/time/manila"
+import { isDateKey } from "@/lib/student/rendered-calendar"
 import {
   KpiStatCard,
   KpiStatCardGrid,
@@ -99,7 +103,20 @@ export default function QRGenerationPage() {
 
   const [hasOpenSession, setHasOpenSession] = useState(false)
   const [sessionStartedAt, setSessionStartedAt] = useState<string | null>(null)
+  // The open session's flags (Concern 1 Step 8b heads-up above the session card).
+  const [openSessionId, setOpenSessionId] = useState<string | null>(null)
+  const [openFlags, setOpenFlags] = useState<StudentFlag[]>([])
   const [justTimedIn, setJustTimedIn] = useState(false)
+  // Time-out confirmation (Concern 1 Step 6): stays until a new session starts
+  // or the student leaves the page. dateKey = the session's start date, so the
+  // banner's link highlights that session in History. sessionId + flags: the
+  // heads-up under the banner when the closed session is flagged (Step 8b).
+  const [justTimedOut, setJustTimedOut] = useState<{
+    at: string
+    dateKey: string | null
+    sessionId: string | null
+    flags: StudentFlag[]
+  } | null>(null)
   const [timeoutPending, setTimeoutPending] = useState(false)
   const [timeoutFeedback, setTimeoutFeedback] = useState<string | undefined>(undefined)
   const [currentTime, setCurrentTime] = useState(new Date())
@@ -170,6 +187,7 @@ export default function QRGenerationPage() {
     const nowOpen = !!res.session
 
     if (initialLoadedRef.current && nowOpen && !prevOpenRef.current) {
+      setJustTimedOut(null)
       setJustTimedIn(true)
       playSuccessSound()
       if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
@@ -179,6 +197,8 @@ export default function QRGenerationPage() {
     prevOpenRef.current = nowOpen
     setHasOpenSession(nowOpen)
     setSessionStartedAt(res.session?.startedAt ?? null)
+    setOpenSessionId(res.session?.sessionId ?? null)
+    setOpenFlags(res.session?.flags ?? [])
     initialLoadedRef.current = true
   }, [])
 
@@ -318,17 +338,39 @@ export default function QRGenerationPage() {
     return () => clearInterval(id)
   }, [generated, runGenerate])
 
+  const showTimedOut = (
+    at: string | undefined,
+    startedAt: string | null,
+    sessionId: string | null,
+    flags: StudentFlag[]
+  ) => {
+    const key = startedAt ? manilaDateKey(startedAt) : null
+    setJustTimedOut({
+      at: at ?? new Date().toISOString(),
+      dateKey: isDateKey(key) ? key : null,
+      sessionId,
+      flags,
+    })
+    setOpenSessionId(null)
+    setOpenFlags([])
+    setJustTimedIn(false)
+    if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
+  }
+
   const handleTimeOut = async () => {
     if (timeoutPending) return
+    const startedAt = sessionStartedAt
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
 
+    // Location is mandatory (Concern 1, Decision 2): no GPS → don't call the server.
     const geoResult = await captureGeo()
-    const geo = geoResult.ok ? geoResult.geo : undefined
-
     if (!geoResult.ok) {
       setTimeoutFeedback(geoErrorMessage(geoResult.reason))
+      setTimeoutPending(false)
+      return
     }
+    const geo = geoResult.geo
 
     const res = await recordStudentTimeOut(geo)
     if (res.ok) {
@@ -337,6 +379,7 @@ export default function QRGenerationPage() {
       setHasOpenSession(false)
       setSessionStartedAt(null)
       setTimeoutFeedback(undefined)
+      showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
     } else {
       setTimeoutFeedback(res.error)
     }
@@ -347,20 +390,26 @@ export default function QRGenerationPage() {
   // Leader toggle
   const handleLeaderToggle = async () => {
     if (timeoutPending) return
+    const startedAt = sessionStartedAt
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
 
+    // Location is mandatory (Concern 1, Decision 2): no GPS → don't call the server.
     const geoResult = await captureGeo()
-    const geo = geoResult.ok ? geoResult.geo : undefined
-
     if (!geoResult.ok) {
       setTimeoutFeedback(geoErrorMessage(geoResult.reason))
+      setTimeoutPending(false)
+      return
     }
+    const geo = geoResult.geo
 
     if (!hasOpenSession) {
       const res = await recordLeaderTimeIn(geo)
       if (res.ok) {
+        setJustTimedOut(null)
         setHasOpenSession(true)
+        setOpenSessionId(res.result?.session_id ?? null)
+        setOpenFlags(res.flags ?? [])
         setTimeoutFeedback(undefined)
         loadSessionStatus()
       } else {
@@ -371,6 +420,7 @@ export default function QRGenerationPage() {
       if (res.ok) {
         setHasOpenSession(false)
         setTimeoutFeedback(undefined)
+        showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
         loadSessionStatus()
       } else {
         setTimeoutFeedback(res.error)
@@ -381,7 +431,7 @@ export default function QRGenerationPage() {
   }
 
   const timeLabel = display
-    ? new Date(display.generatedAt).toLocaleString("en-PH", {
+    ? manilaDateTime(display.generatedAt, "en-PH", {
       dateStyle: "medium",
       timeStyle: "short",
     })
@@ -408,7 +458,7 @@ export default function QRGenerationPage() {
       : undefined
 
   const formatDate = (date: Date) => {
-    return date.toLocaleDateString('en-US', {
+    return manilaDate(date, 'en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric'
@@ -416,7 +466,7 @@ export default function QRGenerationPage() {
   }
 
   const formatTime = (date: Date) => {
-    return date.toLocaleTimeString('en-US', {
+    return manilaTime(date, 'en-US', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit'
@@ -509,23 +559,6 @@ export default function QRGenerationPage() {
           width: 100%;
           max-width: 100%;
           transition: padding 0.3s ease;
-        }
-
-        .qr-header {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 12px;
-          flex-wrap: wrap;
-          margin-bottom: 24px;
-        }
-
-        .qr-title {
-          font-size: 34px;
-          font-weight: 800;
-          color: #7B1113;
-          margin: 0;
-          letter-spacing: -0.01em;
         }
 
         .qr-box{
@@ -792,15 +825,11 @@ export default function QRGenerationPage() {
         /* Tablet: 768px to 1023px */
         @media (min-width: 768px) and (max-width: 1023px) {
           .qr-main { padding: 28px 20px 28px 125px !important; }
-          .qr-title { font-size: 28px; }
-          .qr-header { margin-bottom: 24px; }
         }
 
         @media (min-width: 768px) and (max-width: 1366px) and (min-height: 1024px) {
           .qr-main { padding: 34px 40px 34px 130px !important; }
-          .qr-title { font-size: 32px; }
-          .qr-header { margin-bottom: 28px; }
-          
+
           .attendance-stat-card .db-kpi-value {
             font-size: 34px !important;
             line-height: 1.2 !important;
@@ -824,9 +853,7 @@ export default function QRGenerationPage() {
         /* Mobile: 767px and below */
         @media (max-width: 767px) {
           .qr-main { margin-left: 0 !important; padding: 20px 16px 110px 16px !important; }
-          .qr-header { gap: 12px; align-items: center; margin-bottom: 16px; }
-          .qr-title { font-size: 28px; padding-top: clamp(43px, 0.5vw, 20px); }
-          
+
           .qr-box {
             min-height: 580px;
             padding: 20px;
@@ -891,8 +918,6 @@ export default function QRGenerationPage() {
             font-size: 11px;
           }
           
-          .profile-pill-wrapper { display: none; }
-
           .attendance-stat-card .db-kpi-card {
             padding: 18px !important;
             height: auto !important;
@@ -916,7 +941,6 @@ export default function QRGenerationPage() {
 
         /* Small mobile: 480px and below */
         @media (max-width: 480px) {
-          .qr-title { font-size: 24px; }
           .qr-main { padding: 20px 16px 110px 16px !important; }
           
           .qr-card {
@@ -1004,9 +1028,7 @@ export default function QRGenerationPage() {
         /* Tablet view */
         @media (min-width: 768px) and (max-width: 1023px) and (max-height: 1023px) {
           .qr-main { padding: 28px 20px 28px 125px !important; }
-          .qr-title { font-size: 28px; }
           .qr-box { margin-top: 30px; }
-          .qr-header { margin-bottom: 24px; }
           
           .attendance-stat-card .db-kpi-card {
             padding: 18px !important;
@@ -1026,12 +1048,6 @@ export default function QRGenerationPage() {
           
           .attendance-stat-card .db-kpi-icon {
             font-size: 18px !important;
-          }
-        }
-
-        @media (min-width: 768px) {
-          .profile-pill-wrapper {
-            display: block;
           }
         }
 
@@ -1107,20 +1123,7 @@ export default function QRGenerationPage() {
             marginTop: isMobile ? '0px' : 0,
           }}
         >
-          <div className="qr-header">
-            <h1 className="qr-title">
-              Attendance
-            </h1>
-
-            <div className="profile-pill-wrapper">
-              <ProfilePill
-                name={profile.fullName}
-                initials={getInitials(profile.fullName)}
-                section={profile.sectionName}
-                avatarUrl={profile.avatarUrl}
-              />
-            </div>
-          </div>
+          <AttendanceHeader active="time" profile={profile} />
 
           {isStudentLeader && (
             <>
@@ -1175,6 +1178,60 @@ export default function QRGenerationPage() {
               ✓ You&apos;ve been timed in!
               {sessionStartedAt ? ` (${manilaClock(sessionStartedAt)})` : ""}
             </div>
+          )}
+
+          {justTimedOut && !hasOpenSession && (
+            <div
+              role="status"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "4px 10px",
+                background: "#E8F5EF",
+                color: "#14492E",
+                border: "2px solid #14492E",
+                borderRadius: 14,
+                padding: "14px 20px",
+                marginBottom: 20,
+                fontWeight: 800,
+                fontSize: isSmallMobile ? 14 : 16,
+                textAlign: "center",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>✓ You&apos;ve timed out ({manilaClock(justTimedOut.at)})</span>
+              <Link
+                href={
+                  justTimedOut.dateKey
+                    ? `${ATTENDANCE_HISTORY_HREF}?date=${justTimedOut.dateKey}`
+                    : ATTENDANCE_HISTORY_HREF
+                }
+                style={{
+                  color: "#14492E",
+                  fontWeight: 700,
+                  textDecoration: "underline",
+                  textUnderlineOffset: 3,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                View history →
+              </Link>
+            </div>
+          )}
+
+          {/* Flagged time-out: what was flagged + the explain shortcut */}
+          {justTimedOut && !hasOpenSession && (
+            <FlagHeadsUp
+              sessionId={justTimedOut.sessionId}
+              flags={justTimedOut.flags}
+              isSmallMobile={isSmallMobile}
+            />
+          )}
+
+          {/* Open session flagged at time-in (QR or leader self time-in) */}
+          {hasOpenSession && (
+            <FlagHeadsUp sessionId={openSessionId} flags={openFlags} isSmallMobile={isSmallMobile} />
           )}
 
           {hasOpenSession ? (

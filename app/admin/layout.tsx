@@ -54,6 +54,7 @@ const adminNav: NavGroup[] = [
       { label: "Site List", href: "/admin/sites", icon: "ti-map-pin" },
       { label: "Forms", href: "/admin/forms", icon: "ti-clipboard-check" },
       { label: "Student Requests", href: "/admin/requests", icon: "ti-inbox" },
+      { label: "Flagged Sessions", href: "/admin/flagged-sessions", icon: "ti-flag" },
     ],
   },
   {

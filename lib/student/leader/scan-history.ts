@@ -1,4 +1,9 @@
-export type ScanStatus = "Present" | "Not Scanned"
+import { addDaysToKey, manilaClock, manilaTodayKey } from "@/lib/time/manila"
+import { timeOutFallback } from "@/lib/attendance/session-format"
+
+// Concern 1, Decision 6: leaders see a peer's real session status only,
+// never flags or void reasons. "Not Scanned" is a roster row, not a scan.
+export type ScanStatus = "Present" | "In progress" | "Voided" | "Not Scanned"
 
 export type ScanRecord = {
   id: string
@@ -11,55 +16,87 @@ export type ScanRecord = {
   status: ScanStatus
 }
 
-const manilaDateFmt = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Manila",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-})
-
-const manilaClockFmt = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Manila",
-  hour: "numeric",
-  minute: "2-digit",
-  hour12: true,
-})
-
-function safeParse(iso: string | null | undefined): Date | null {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isFinite(d.getTime()) ? d : null
+/** The session a QR time-in opened, as scanner-fetch reads it. */
+export type ScanSession = {
+  code: string | null
+  ended_at: string | null
+  duration_minute: number | null
 }
 
-export function manilaDateKey(iso: string | null | undefined): string {
-  const d = safeParse(iso)
-  if (!d) return "—"
-  return manilaDateFmt.format(d)
+/** A roster student from get_leader_section_dashboard. */
+export type RosterEntry = { enrollmentId: string; name: string }
+
+/**
+ * closed / corrected → Present (corrected = adjusted by the facilitator; a
+ * peer doesn't need to know); open → In progress; voided → Voided. A missing
+ * session or unknown code is never counted as Present.
+ */
+export function scanStatusFromCode(code: string | null | undefined): ScanStatus {
+  switch (code) {
+    case "closed":
+    case "corrected":
+      return "Present"
+    case "voided":
+      return "Voided"
+    default:
+      return "In progress"
+  }
 }
 
-export function manilaClock(iso: string | null | undefined): string {
-  const d = safeParse(iso)
-  if (!d) return "—"
-  return manilaClockFmt.format(d)
+/** Status, Time Out text and hours for one scan row. */
+export function scanSessionView(
+  session: ScanSession | null
+): Pick<ScanRecord, "status" | "timeOut" | "hours"> {
+  const status = scanStatusFromCode(session?.code)
+  const timeOut = session?.ended_at
+    ? manilaClock(session.ended_at)
+    : timeOutFallback(session?.code ?? "open")
+  const hours =
+    status === "Present"
+      ? Math.round(((session?.duration_minute ?? 0) / 60) * 100) / 100
+      : status === "Voided"
+        ? 0
+        : undefined
+  return { status, timeOut, hours }
 }
 
-export function todayManilaKey(): string {
-  return manilaDateFmt.format(new Date())
+/** "1.25 hrs" / "0.00 hrs" when Present; "Not counted" when Voided; "—" otherwise. */
+export function scanDurationLabel(scan: Pick<ScanRecord, "status" | "hours">): string {
+  if (scan.status === "Present") return `${(scan.hours ?? 0).toFixed(2)} hrs`
+  if (scan.status === "Voided") return "Not counted"
+  return "—"
+}
+
+/** The Present and Avg Hours cards: finished (Present) scans only. */
+export function scanStats(scans: ScanRecord[]): { presentCount: number; averageHours: number } {
+  const present = scans.filter((s) => s.status === "Present")
+  const total = present.reduce((sum, s) => sum + (Number(s.hours) || 0), 0)
+  return { presentCount: present.length, averageHours: present.length > 0 ? total / present.length : 0 }
+}
+
+/**
+ * Roster students with no scan in `scans` (any status counts as scanned),
+ * minus the leader's own enrollment: leaders time themselves in, so they'd
+ * always be listed. Matching scans by name is unchanged from before.
+ */
+export function notScannedNames(
+  roster: RosterEntry[],
+  scans: ScanRecord[],
+  myEnrollmentId: string | null
+): string[] {
+  const scanned = new Set(scans.map((s) => s.name))
+  return roster
+    .filter((r) => r.name && r.enrollmentId !== myEnrollmentId && !scanned.has(r.name))
+    .map((r) => r.name)
 }
 
 export function formatDate(dateStr: string) {
   if (!dateStr || dateStr.trim() === "") return "—"
 
-  const todayKey = todayManilaKey()
+  // "YYYY-MM-DD" Manila day keys (lib/time/manila.ts)
+  const todayKey = manilaTodayKey()
   if (dateStr === todayKey) return "Today"
-
-  const todayManila = new Date(
-    new Date().toLocaleString("en-US", { timeZone: "Asia/Manila" })
-  )
-  todayManila.setDate(todayManila.getDate() - 1)
-  const yesterdayKey = manilaDateFmt.format(todayManila)
-
-  if (dateStr === yesterdayKey) return "Yesterday"
+  if (dateStr === addDaysToKey(todayKey, -1)) return "Yesterday"
 
   const [y, m, d] = dateStr.split("-").map(Number)
   const dateObj = new Date(y, m - 1, d)

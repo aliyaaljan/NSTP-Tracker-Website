@@ -1,3 +1,4 @@
+import { manilaDate } from "@/lib/time/manila"
 import type { AdminCurrentUser } from "@/lib/admin/settings"
 
 export interface AdminProfile {
@@ -20,11 +21,11 @@ export interface AdminProfilePageData {
 
 export function formatProfileDate(iso: string | null): string {
   if (!iso) return "—"
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return "—"
-  return date.toLocaleDateString("en-PH", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  })
+  return (
+    manilaDate(iso, "en-PH", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    }) || "—"
+  )
 }

@@ -21,12 +21,11 @@ import {
   IconAlertCircle,
   IconX,
   IconPaperclip,
-  IconPencil,
   IconDownload,
   IconPlus,
+  IconListDetails,
 } from "@tabler/icons-react"
 import { FaRegQuestionCircle } from "react-icons/fa"
-import { RiRoadMapLine } from "react-icons/ri"
 import { Sidebar, dashboardStyles, navRoutes, InfoCircle } from "../facilitator"
 import { signOutWithAudit } from "@/lib/auth-actions"
 import { ChartStyles } from "@/components/shared/ChartModule"
@@ -45,48 +44,34 @@ import {
 import { useAdviserBroadcast } from "@/lib/hooks/broadcastListener"
 import LoadingPage from "@/components/shared/LoadingPage"
 import FacilitatorProfilePill from "@/components/facilitator/FacilitatorProfilePill"
-import { flagLabel, type FlagReason } from "@/lib/attendance/flag-reasons"
-import { createPortal } from "react-dom"
-
-//Map
-import dynamic from "next/dynamic"
-const Map = dynamic(() => import("@/components/shared/Map"), { ssr: false })
+import type { FlagReason } from "@/lib/attendance/flag-reasons"
+import type { FlagClearance } from "@/lib/attendance/session-detail"
+import { StaffFlagSummary } from "@/components/shared/attendance/StaffFlagSummary"
+import FlagClearChecklist from "@/components/shared/attendance/FlagClearChecklist"
+import {
+  approveFlagsLabel,
+  countFlagsWithCodes,
+  explainedCodes,
+  flagGroups,
+  keepNoteError,
+  keepNoteHint,
+  keptExplainedCodes,
+} from "@/lib/attendance/flag-clear"
+import { clearSessionFlags } from "@/lib/facilitator/flag-actions"
+import { flagExplanationSummary } from "@/lib/admin/student-request-plan"
+import type { StaffSession } from "@/lib/attendance/staff-session"
+import StaffSessionDetails from "@/components/shared/attendance/StaffSessionDetails"
+import DailyTimeRecord from "@/components/shared/attendance/DailyTimeRecord"
+import { FLAG_TONES } from "@/lib/attendance/flag-tones"
+import { DTR_WIDTHS, dtrSize } from "@/lib/attendance/dtr-layout"
+import { manilaHm, manilaToday, manilaTodayKey, manilaYmd } from "@/lib/time/manila"
 
 // ── Data ──────────────────────────────────────────────────────────────
 type Status = "Completed" | "In Progress" | "Not Started"
 type studentClassification = "Freshman" | "Sophomore" | "Junior" | "Senior"
 
-interface StudentLocation {
-  eventType: string //time_in, time_out
-  eventSource: string // system_auto, self_leader, adviser_manual, self_student, qr_scan
-  recordedAt: string
-  recordedBy: string //scanner
-  generatedLat: number
-  generatedLong: number
-  scanLat: number
-  scanLong: number
-}
-
-interface Geofence {
-  label: string
-  centerLat: number
-  centerLong: number
-  radius: number
-}
-
-interface StudentSession {
-  id: string
-  date: string
-  timeIn: string
-  timeOut: string | null
-  hours: number
-  statusId: string
-  status: string
-  isFlagged: boolean
-  flagReasons: FlagReason[]
-  locations: StudentLocation[] | null
-  geofence: Geofence[] | null
-}
+// One Daily Time Record row: a get_my_students session (lib/attendance/staff-session.ts).
+type StudentSession = StaffSession
 
 interface Student {
   section_id: string
@@ -126,7 +111,8 @@ interface PendingRequest {
   appeal_id: string
   appeal_type_id: string
   appeal_type_name: string
-  date: string
+  date: string // display text, e.g. "Dec 11, 2026"
+  createdAt: string | null // ISO instant the request was sent; what the Date column sorts by
   title: string
   note: string
   resolution_note: string
@@ -137,6 +123,8 @@ interface PendingRequest {
   attendanceSessionId: string | null
   requestedTimeIn: string | null
   requestedTimeOut: string | null
+  /** Flag explanations: the flag codes it explains; null = all of them. */
+  flagCodes: string[] | null
   session: {
     startedAt: string | null
     endedAt: string | null
@@ -144,31 +132,9 @@ interface PendingRequest {
     flagReasons: FlagReason[]
     statusCode: string | null
   } | null
+  /** Flags cleared earlier on the linked session, oldest first. */
+  flagClearances: FlagClearance[]
   leaderRoleExpiresAt: string | null
-}
-
-// ISO instant -> Manila local date / 24h time (for pre-filling the correction).
-function isoToManilaDate(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d)
-}
-function isoToManilaTime(iso: string | null | undefined): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (!Number.isFinite(d.getTime())) return ""
-  return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Manila",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d)
 }
 
 function getLeaderValidUntilError(value: string, termRange: { start_date: string; end_date: string } | null, today: string): string {
@@ -192,8 +158,11 @@ function getLeaderValidUntilError(value: string, termRange: { start_date: string
     if (value < termRange.start_date || value > termRange.end_date) {
       return `Date must be within the current term (${termRange.start_date} to ${termRange.end_date}).`
     }
-  } else if (year < new Date().getFullYear() || year > new Date().getFullYear() + 6) {
-    return `Year must be between ${new Date().getFullYear()} and ${new Date().getFullYear() + 6}.`
+  } else {
+    const thisYear = manilaToday().getFullYear()
+    if (year < thisYear || year > thisYear + 6) {
+      return `Year must be between ${thisYear} and ${thisYear + 6}.`
+    }
   }
 
   return ""
@@ -232,12 +201,26 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
       isFlagCase: false,
       action: "add",
       date:
-        isoToManilaDate(r.requestedTimeIn) ||
-        isoToManilaDate(r.requestedTimeOut),
-      timeIn: isoToManilaTime(r.requestedTimeIn),
-      timeOut: isoToManilaTime(r.requestedTimeOut),
+        manilaYmd(r.requestedTimeIn) ||
+        manilaYmd(r.requestedTimeOut),
+      timeIn: manilaHm(r.requestedTimeIn),
+      timeOut: manilaHm(r.requestedTimeOut),
       timeInLocked: false,
       summary: "Add a new session for this student.",
+    }
+  }
+  // Session referenced, no requested times -> flag explanation, whatever the
+  // session's status (checked before "voided": a restore needs a time-out).
+  if (!hasTimes) {
+    return {
+      isTimeRequest: true,
+      isFlagCase: true,
+      action: "none",
+      date: "",
+      timeIn: "",
+      timeOut: "",
+      timeInLocked: false,
+      summary: flagExplanationSummary(r.session?.statusCode ?? null),
     }
   }
   if (r.session?.statusCode === "voided") {
@@ -245,44 +228,30 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
       isTimeRequest: true,
       isFlagCase: false,
       action: "restore",
-      date: isoToManilaDate(r.session.startedAt),
-      timeIn: isoToManilaTime(r.session.startedAt),
+      date: manilaYmd(r.session.startedAt),
+      timeIn: manilaHm(r.session.startedAt),
       timeOut:
-        isoToManilaTime(r.requestedTimeOut) ||
-        isoToManilaTime(r.session.endedAt),
+        manilaHm(r.requestedTimeOut) ||
+        manilaHm(r.session.endedAt),
       timeInLocked: true,
       summary: "Restore this auto-timed-out session with the correct time-out.",
     }
   }
-  if (hasTimes) {
-    return {
-      isTimeRequest: true,
-      isFlagCase: false,
-      action: "edit",
-      date:
-        isoToManilaDate(r.session?.startedAt) ||
-        isoToManilaDate(r.requestedTimeIn),
-      timeIn:
-        isoToManilaTime(r.requestedTimeIn) ||
-        isoToManilaTime(r.session?.startedAt),
-      timeOut:
-        isoToManilaTime(r.requestedTimeOut) ||
-        isoToManilaTime(r.session?.endedAt),
-      timeInLocked: false,
-      summary: "Correct the recorded time on this session.",
-    }
-  }
-  // session referenced, no requested times -> flag explanation
   return {
     isTimeRequest: true,
-    isFlagCase: true,
-    action: "none",
-    date: "",
-    timeIn: "",
-    timeOut: "",
+    isFlagCase: false,
+    action: "edit",
+    date:
+      manilaYmd(r.session?.startedAt) ||
+      manilaYmd(r.requestedTimeIn),
+    timeIn:
+      manilaHm(r.requestedTimeIn) ||
+      manilaHm(r.session?.startedAt),
+    timeOut:
+      manilaHm(r.requestedTimeOut) ||
+      manilaHm(r.session?.endedAt),
     timeInLocked: false,
-    summary:
-      "The student is explaining a flagged session. The session still counts.",
+    summary: "Correct the recorded time on this session.",
   }
 }
 
@@ -481,52 +450,6 @@ const myStudentsStyles = `
   .ms-modal-flex { display: flex; }
   .ms-modal-left { flex: 1; min-width: 0; padding: 22px; display: flex; flex-direction: column; gap: 14px; }
   .ms-modal-right { width: 430px; flex-shrink: 0; border-left: 1px solid var(--border); padding: 22px; display: flex; flex-direction: column; gap: 10px; }
-  .ms-modal-right-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
-  .ms-session-table-wrapper {overflow: auto; max-height:500px; scrollbar-width: thin; }
-  .ms-session-table { width: 100%; border-collapse: collapse; table-layout: fixed;}
-  .ms-session-table th:nth-child(1) { width: 23%; }
-  .ms-session-table th:nth-child(2) { width: 17%; }
-  .ms-session-table th:nth-child(3) { width: 17%; }
-  .ms-session-table th:nth-child(4) { width: 12%; }
-  .ms-session-table th:nth-child(5) { width: 23%; }
-  .ms-session-table th:nth-child(6) { width: 15%; }
-  .ms-session-table { width: 100%; border-collapse: collapse; }
-  .ms-session-table thead { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 0 8px 6px; border-bottom: 1px solid #F3F4F6; border-top: 1px solid #F3F4F6}
-  .ms-session-table th { position: sticky; top: 0; background: var(--white); text-align: left; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; text-transform: uppercase; padding: 6px 8px 6px; border-bottom: 1px solid #F3F4F6;}
-  .ms-session-table td { font-size: 12px; color: var(--text); padding: 8px; border-bottom: 1px solid #F3F4F6; }
-  .ms-session-table tbody tr:last-child td { border-bottom: none; }
-  .ms-session-table  tr:hover { background: #FAFAFA; }
-  .ms-session-table tr.ms-session-row-flagged { background: #FEE2E2; }
-  .ms-session-action-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 100%;
-    background: var(--white);
-    color: var(--muted);
-    cursor: pointer;
-    transition: background 0.12s, color 0.12s;
-  }
-  .ms-session-action-btn:hover {
-    background: #F9FAFB;
-    color: var(--green);
-  }
-  .ms-session-action-btn:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-  }
-  .ms-session-status-badge {
-    text-align: center;
-    display: inline-block;
-    padding: 3px 6px;
-    border-radius: 20px;
-    font-size: 11px;
-    font-weight: 600;
-    min-width: 88px;
-    white-space: nowrap;
-  }
   .ms-session-add-btn {
     display: inline-flex;
     align-items: center;
@@ -546,7 +469,6 @@ const myStudentsStyles = `
   .ms-session-add-btn:hover {
     opacity: 0.9;
   }
-  .ms-session-empty { font-size: 12.5px; color: var(--muted); padding: 12px 0; }
   .ms-modal-header {
     background: var(--green);
     padding: 20px 22px;
@@ -638,157 +560,12 @@ function AnimatedBar({ pct, color }: { pct: number; color: string }) {
   )
 }
 
-function SessionRow({
-  sess,
-  selectedStudent,
-  supabase,
-  setEditingSession,
-  setEditDate,
-  setEditTimeIn,
-  setEditTimeOut,
-  setEditTermRange,
-  setEditStatus,
-  setVoidReason,
-  setViewMap,
-  sessionStatusStyle,
-  to24HourFormat,
-  formatDate,
-}: {
-  sess: StudentSession
-  selectedStudent: Student
-  supabase: ReturnType<typeof createClient>
-  setEditingSession: (s: StudentSession | null) => void
-  setEditDate: (v: string) => void
-  setEditTimeIn: (v: string) => void
-  setEditTimeOut: (v: string) => void
-  setEditTermRange: (v: { start_date: string; end_date: string } | null) => void
-  setEditStatus: (v: string) => void
-  setVoidReason: (v: string) => void
-  setViewMap: (
-    v: { studentName: string; session: StudentSession } | null
-  ) => void
-  sessionStatusStyle: (status: string) => { bg: string; color: string }
-  to24HourFormat: (t: string | null) => string
-  formatDate: (d: string) => string
-}) {
-  const rowRef = useRef<HTMLTableRowElement>(null)
-  const [flagCoords, setFlagCoords] = useState<{
-    top: number
-    left: number
-  } | null>(null)
-  return (
-    <tr
-      ref={rowRef}
-      className={sess.isFlagged ? "ms-session-row-flagged" : undefined}
-      onMouseEnter={() => {
-        if (!sess.isFlagged || !rowRef.current) return
-        const r = rowRef.current.getBoundingClientRect()
-        const tooltipWidth = 475
-        const left = Math.min(
-          Math.max(r.left, 8),
-          window.innerWidth - tooltipWidth - 8
-        )
-        setFlagCoords({ top: r.top - 6, left })
-      }}
-      onMouseLeave={() => setFlagCoords(null)}
-    >
-      <td>{sess.date}</td>
-      <td>{sess.timeIn}</td>
-      <td>{sess.timeOut}</td>
-      <td>{sess.hours}</td>
-      <td>
-        <span
-          className="ms-session-status-badge"
-          style={{
-            background: sessionStatusStyle(sess.status).bg,
-            color: sessionStatusStyle(sess.status).color,
-          }}
-        >
-          {sess.status.charAt(0).toUpperCase() + sess.status.slice(1)}
-        </span>
-      </td>
-      <td className="flex flex-row gap-1">
-        <button
-          title="Edit Session"
-          className="ms-session-action-btn"
-          onClick={async (e) => {
-            e.stopPropagation()
-            setEditingSession(sess)
-            setEditDate(formatDate(sess.date))
-            setEditTimeIn(to24HourFormat(sess.timeIn))
-            setEditTimeOut(to24HourFormat(sess.timeOut))
-            setEditTermRange(null)
-            setEditStatus(sess.statusId)
-            setVoidReason("")
-            const { data, error } = await supabase.rpc(
-              "get_section_term_range",
-              {
-                p_section_id: selectedStudent.section_id,
-              }
-            )
-            if (!error && data && data.length > 0) setEditTermRange(data[0])
-          }}
-        >
-          <IconPencil size={14} stroke={1.75} />
-        </button>
-        <button
-          title="View Location"
-          className="ms-session-action-btn"
-          onClick={(e) => {
-            e.stopPropagation()
-            setViewMap({
-              studentName: selectedStudent.student_name,
-              session: sess,
-            })
-          }}
-        >
-          <RiRoadMapLine size={14} />
-        </button>
-      </td>
-
-      {flagCoords &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <span
-            style={{
-              display: "block",
-              position: "fixed",
-              top: flagCoords.top,
-              left: flagCoords.left,
-              transform: "translateY(-100%)",
-              background: "#fff",
-              fontSize: 13,
-              borderRadius: 6,
-              padding: "3px 10px",
-              whiteSpace: "wrap",
-              wordBreak: "break-word",
-              zIndex: 9999,
-              pointerEvents: "none",
-              boxShadow: "0 4px 12px rgba(0,0,0,0.12)",
-              color: "var(--maroon)",
-              fontFamily: "Montserrat, 'Montserrat Fallback'",
-              fontWeight: 500,
-              maxWidth: 475,
-            }}
-          >
-            {(sess.flagReasons ?? []).map((r, i) => (
-              <span key={i} style={{ display: "block" }}>
-                <strong>{flagLabel(r.code)}</strong>: {r.message}
-              </span>
-            ))}
-          </span>,
-          document.body
-        )}
-    </tr>
-  )
-}
-
 function MyStudentsContent() {
   const router = useRouter()
   const supabase = createClient()
   const searchParams = useSearchParams()
 
-  const today = format(new Date(), "yyyy-MM-dd")
+  const today = manilaTodayKey()
 
   const [userId, setUserId] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -829,10 +606,13 @@ function MyStudentsContent() {
     "completion_percentage",
     "is_student_leader",
   ])
-  //map
-  const [viewMap, setViewMap] = useState<{
-    studentName: string
-    session: StudentSession
+  // Session details pop-up (Concern 1 Step 9). Ids only: the session is read live
+  // from `students`, so it shows fresh data after an edit or a realtime refresh.
+  // fromRequestId: opened from that request's review (its "Open →" is hidden).
+  const [sessionDetails, setSessionDetails] = useState<{
+    enrollmentId: string
+    sessionId: string
+    fromRequestId?: string
   } | null>(null)
 
   // ── Pending unified filter ─────────────────────────────────────────
@@ -1071,7 +851,8 @@ function MyStudentsContent() {
   const [applyDate, setApplyDate] = useState("")
   const [applyTimeIn, setApplyTimeIn] = useState("")
   const [applyTimeOut, setApplyTimeOut] = useState("")
-  const [clearFlag, setClearFlag] = useState(false)
+  // Flag explanations: the flag codes ticked to clear on approval.
+  const [clearCodes, setClearCodes] = useState<string[]>([])
   const [leaderValidUntil, setLeaderValidUntil] = useState("")
   const [leaderValidUntilError, setLeaderValidUntilError] = useState("")
   const [validUntilTermRange, setValidUntilTermRange] = useState<{start_date: string, end_date: string} | null>(null)
@@ -1082,7 +863,17 @@ function MyStudentsContent() {
     setApplyDate(plan.date)
     setApplyTimeIn(plan.timeIn)
     setApplyTimeOut(plan.timeOut)
-    setClearFlag(false)
+    // Approving a flag explanation clears the flags it explains by default
+    // (Charles 2026-12-10, per flag since Step 11a); they stay in the session's
+    // flag history. A request with no flag list explains every flag.
+    setClearCodes(
+      plan.isFlagCase
+        ? explainedCodes(
+            selectedRequest?.flagCodes,
+            flagGroups(selectedRequest?.session?.flagReasons ?? []).map((g) => g.code)
+          )
+        : []
+    )
     setLeaderValidUntil(selectedRequest?.leaderRoleExpiresAt ?? "")
     setLeaderValidUntilError("")
 
@@ -1104,6 +895,24 @@ function MyStudentsContent() {
 
   const applyPlan = deriveApplyPlan(selectedRequest)
   const isLeaderRoleTransfer = selectedRequest?.appeal_type_name === "Leader Role Transfer"
+  const activeFlags = selectedRequest?.session?.flagReasons ?? []
+  const activeFlagCount = activeFlags.length
+  const activeFlagCodes = flagGroups(activeFlags).map((g) => g.code)
+  // Only flags still on the session (a live update may have removed some).
+  const flagCodesToClear = applyPlan.isFlagCase
+    ? clearCodes.filter((c) => activeFlagCodes.includes(c))
+    : []
+  const flagsToClearCount = countFlagsWithCodes(activeFlags, flagCodesToClear)
+  const requestExplainedCodes = applyPlan.isFlagCase
+    ? explainedCodes(selectedRequest?.flagCodes, activeFlagCodes)
+    : []
+  // Keeping a flag this request explains needs a note telling the student why
+  // (Charles 2026-12-11); the server checks it again.
+  const keptCodes = applyPlan.isFlagCase
+    ? keptExplainedCodes(selectedRequest?.flagCodes, activeFlagCodes, flagCodesToClear)
+    : []
+  const keepHint = keepNoteHint(keptCodes)
+  const keepError = keepNoteError(keptCodes, resolutionNote)
 
   const selectedStatusOption = sessionStatusOptions.find(
     (opt) => opt.attendance_session_status_id === editStatus
@@ -1249,6 +1058,72 @@ function MyStudentsContent() {
   const selectedStudent = selectedStudentKey
     ? students.find((s) => s.enrollment_id === selectedStudentKey) ?? null
     : null
+
+  /** The student a session belongs to (the Edit / details pop-ups may be open without the student's). */
+  function sessionOwner(sessionId: string): Student | null {
+    return students.find((s) => s.sessions.some((x) => x.id === sessionId)) ?? null
+  }
+
+  /** A request's linked session, when that student is on this roster. */
+  function requestSession(r: PendingRequest | null): StudentSession | null {
+    if (!r?.attendanceSessionId) return null
+    const owner = students.find((s) => s.enrollment_id === r.enrollment_id)
+    return owner?.sessions.find((x) => x.id === r.attendanceSessionId) ?? null
+  }
+
+  // The pop-up only widens when a row's colored ⚑ counts need the room.
+  const dtrLayout = dtrSize(selectedStudent?.sessions ?? [])
+
+  const detailsStudent = sessionDetails
+    ? students.find((s) => s.enrollment_id === sessionDetails.enrollmentId) ?? null
+    : null
+  const detailsSession =
+    detailsStudent?.sessions.find((x) => x.id === sessionDetails?.sessionId) ?? null
+
+  function openSessionDetails(enrollmentId: string, sessionId: string, fromRequestId?: string) {
+    setSessionDetails({ enrollmentId, sessionId, fromRequestId })
+  }
+
+  /** Edit Session pop-up for a session (the Daily Time Record pencil, or Session details). */
+  async function openEditSession(sess: StudentSession) {
+    setEditingSession(sess)
+    setEditDate(formatDate(sess.date))
+    setEditTimeIn(to24HourFormat(sess.timeIn))
+    setEditTimeOut(to24HourFormat(sess.timeOut))
+    setEditTermRange(null)
+    setEditStatus(sess.statusId)
+    setVoidReason("")
+    const owner = sessionOwner(sess.id)
+    if (!owner) return
+    const { data, error } = await supabase.rpc("get_section_term_range", {
+      p_section_id: owner.section_id,
+    })
+    if (!error && data && data.length > 0) setEditTermRange(data[0])
+  }
+
+  /** Opens a request's review; a pending one moves to Under Review. */
+  function openRequest(r: PendingRequest) {
+    setSelectedRequest(r)
+
+    if (r.status === "Pending Review" || r.statusCode === "pending") {
+      setPendingRequests((prev) =>
+        prev.map((req) =>
+          req.appeal_id === r.appeal_id
+            ? { ...req, status: "Under Review", statusCode: "under_review" }
+            : req
+        )
+      )
+    }
+
+    startTransition(async () => {
+      const res = await transitionToUnderReview(r.appeal_id)
+      if (res.ok) {
+        router.refresh()
+      } else {
+        console.error("Failed to advance request status:", res.error)
+      }
+    })
+  }
 
   useAdviserBroadcast(supabase, {
     adviserUserId: userId,
@@ -1421,6 +1296,13 @@ function MyStudentsContent() {
 
   const sortedPending = pendingSortField
     ? [...filteredPending].sort((a, b) => {
+        // "date" is display text ("Dec 11, 2026"), which sorts by month name:
+        // sort by when the request was sent instead, time of day included.
+        if (pendingSortField === "date") {
+          const at = a.createdAt ? new Date(a.createdAt).getTime() || 0 : 0
+          const bt = b.createdAt ? new Date(b.createdAt).getTime() || 0 : 0
+          return pendingSortDirection === "asc" ? at - bt : bt - at
+        }
         const av = a[pendingSortField]
         const bv = b[pendingSortField]
         if (typeof av === "number" && typeof bv === "number") {
@@ -1535,7 +1417,10 @@ function MyStudentsContent() {
       editTermRange
     )
     setEditTimeError(validationError)
-    if (validationError || !editingSession || !selectedStudent || !userId)
+    // The session's own student: Edit can be opened from Session details while
+    // the student pop-up is closed (e.g. from a request's review).
+    const owner = editingSession ? sessionOwner(editingSession.id) : null
+    if (validationError || !editingSession || !owner || !userId)
       return
 
     const updatedSession: StudentSession = {
@@ -1546,11 +1431,11 @@ function MyStudentsContent() {
       statusId: editStatus,
     }
 
-    const updatedSessions = selectedStudent.sessions.map((s) =>
+    const updatedSessions = owner.sessions.map((s) =>
       s.id === editingSession.id ? updatedSession : s
     )
 
-    const updatedStudent = { ...selectedStudent, sessions: updatedSessions }
+    const updatedStudent = { ...owner, sessions: updatedSessions }
 
     const {
       data: { user },
@@ -1665,16 +1550,6 @@ function MyStudentsContent() {
     return map[type] ?? { bg: "#F3F4F6", color: "#374151" }
   }
 
-  function sessionStatusStyle(status: string): { bg: string; color: string } {
-    const map: Record<string, { bg: string; color: string }> = {
-      open: { bg: "#DBEAFE", color: "#1E40AF" },
-      closed: { bg: "#D1FAE5", color: "#065F46" },
-      voided: { bg: "#F3F4F6", color: "#374151" },
-      corrected: { bg: "#FEF3C7", color: "#92400E" },
-    }
-    return map[status] ?? { bg: "#F3F4F6", color: "#374151" }
-  }
-
   const EXPORT_COLUMNS: { key: keyof Student; label: string }[] = [
     { key: "section_name", label: "Course Code" },
     { key: "student_name", label: "Student Name" },
@@ -1732,7 +1607,7 @@ function MyStudentsContent() {
         if (!Number.isNaN(parsed)) termYear = parsed
       }
     }
-    const yearRange = termYear ? `${termYear - 1}-${termYear}` : `${new Date().getFullYear() - 1}-${new Date().getFullYear()}` // fallback
+    const yearRange = termYear ? `${termYear - 1}-${termYear}` : `${manilaToday().getFullYear() - 1}-${manilaToday().getFullYear()}` // fallback
 
     const link = document.createElement("a")
     link.href = url
@@ -2736,40 +2611,7 @@ function MyStudentsContent() {
                               <div
                                 key={r.appeal_id || i}
                                 className="ms-request-row"
-                                onClick={() => {
-                                  setSelectedRequest(r)
-
-                                  if (
-                                    r.status === "Pending Review" ||
-                                    r.statusCode === "pending"
-                                  ) {
-                                    setPendingRequests((prev) =>
-                                      prev.map((req) =>
-                                        req.appeal_id === r.appeal_id
-                                          ? {
-                                              ...req,
-                                              status: "Under Review",
-                                              statusCode: "under_review",
-                                            }
-                                          : req
-                                      )
-                                    )
-                                  }
-
-                                  startTransition(async () => {
-                                    const res = await transitionToUnderReview(
-                                      r.appeal_id
-                                    )
-                                    if (res.ok) {
-                                      router.refresh()
-                                    } else {
-                                      console.error(
-                                        "Failed to advance request status:",
-                                        res.error
-                                      )
-                                    }
-                                  })
-                                }}
+                                onClick={() => openRequest(r)}
                               >
                                 <div className="ms-request-student">
                                   <div className="ms-request-avatar">
@@ -2975,7 +2817,9 @@ function MyStudentsContent() {
             .join("")
             .toUpperCase()}
           avatarUrl={selectedStudent?.student_avatar_url ?? null}
-          size="wide"
+          // Grows with the colored ⚑ counts in the Daily Time Record (dtr-layout.ts)
+          width={DTR_WIDTHS[dtrLayout].modal}
+          rightWidth={DTR_WIDTHS[dtrLayout].right}
           twoCol
           leftContent={
             selectedStudent && (
@@ -3099,16 +2943,14 @@ function MyStudentsContent() {
           }
           rightContent={
             selectedStudent && (
-              <div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginBottom: 10,
-                  }}
-                >
-                  <div className="ms-modal-right-title">Daily Time Record</div>
+              <DailyTimeRecord
+                // A new student's record starts with every session shown.
+                key={selectedStudent.enrollment_id}
+                sessions={selectedStudent.sessions}
+                onOpenDetails={(sessionId) =>
+                  openSessionDetails(selectedStudent.enrollment_id, sessionId)
+                }
+                actions={
                   <button
                     className="ms-session-add-btn"
                     onClick={async () => {
@@ -3129,50 +2971,8 @@ function MyStudentsContent() {
                     <IconPlus size={14} stroke={1.75} />
                     Add Session
                   </button>
-                </div>
-
-                {selectedStudent.sessions.length === 0 ? (
-                  <div className="ms-session-empty">
-                    No sessions logged yet.
-                  </div>
-                ) : (
-                  <div className="ms-session-table-wrapper">
-                    <table className="ms-session-table">
-                      <thead>
-                        <tr>
-                          <th>Date</th>
-                          <th>Time In</th>
-                          <th>Time Out</th>
-                          <th>Hours</th>
-                          <th>Status</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedStudent.sessions.map((sess) => (
-                          <SessionRow
-                            key={sess.id}
-                            sess={sess}
-                            selectedStudent={selectedStudent}
-                            supabase={supabase}
-                            setEditingSession={setEditingSession}
-                            setEditDate={setEditDate}
-                            setEditTimeIn={setEditTimeIn}
-                            setEditTimeOut={setEditTimeOut}
-                            setEditTermRange={setEditTermRange}
-                            setEditStatus={setEditStatus}
-                            setVoidReason={setVoidReason}
-                            setViewMap={setViewMap}
-                            sessionStatusStyle={sessionStatusStyle}
-                            to24HourFormat={to24HourFormat}
-                            formatDate={formatDate}
-                          />
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
+                }
+              />
             )
           }
         />
@@ -3336,7 +3136,7 @@ function MyStudentsContent() {
                   <div
                     style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}
                   >
-                    Attendance correction
+                    {applyPlan.isFlagCase ? "Flag explanation" : "Attendance correction"}
                   </div>
                   <div
                     style={{
@@ -3347,41 +3147,84 @@ function MyStudentsContent() {
                   >
                     {applyPlan.summary}
                   </div>
+                  {requestSession(selectedRequest) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openSessionDetails(
+                          selectedRequest.enrollment_id,
+                          selectedRequest.attendanceSessionId!,
+                          selectedRequest.appeal_id
+                        )
+                      }
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        marginBottom: 10,
+                        padding: "5px 12px",
+                        borderRadius: 999,
+                        border: "1.5px solid var(--border)",
+                        background: "var(--white)",
+                        color: "var(--green)",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        fontFamily: "var(--font)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <IconListDetails size={14} stroke={1.75} aria-hidden="true" />
+                      View session details
+                    </button>
+                  )}
                   {applyPlan.isFlagCase ? (
-                    <>
-                      {(selectedRequest.session?.flagReasons?.length ?? 0) >
-                        0 && (
-                        <ul
-                          style={{
-                            margin: "0 0 8px",
-                            paddingLeft: 18,
-                            fontSize: 12,
-                            color: "#92400E",
-                          }}
-                        >
-                          {selectedRequest.session!.flagReasons.map((r, i) => (
-                            <li key={i}>
-                              <strong>{flagLabel(r.code)}:</strong> {r.message}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      <label
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          fontSize: 13,
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={clearFlag}
-                          onChange={(e) => setClearFlag(e.target.checked)}
+                    !isDecisionDisabled && activeFlagCount > 0 ? (
+                      // Deciding: tick which flags approving clears (the ones
+                      // this request explains start ticked); history below.
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        <FlagClearChecklist
+                          flags={activeFlags}
+                          selected={flagCodesToClear}
+                          onChange={setClearCodes}
+                          label="Flags to clear when you approve"
+                          tags={Object.fromEntries(
+                            requestExplainedCodes.map((c) => [c, "explained in this request"])
+                          )}
+                          disabled={isApproving || isRejecting}
                         />
-                        Clear all flags on this session
-                      </label>
-                    </>
+                        <div style={{ fontSize: 11.5, color: "var(--muted, #666)" }}>
+                          Cleared flags stay in the session&apos;s flag history. Unticked flags stay on the session.
+                        </div>
+                        {keepHint && (
+                          <div
+                            role="note"
+                            style={{
+                              background: FLAG_TONES.kept.bg,
+                              border: `1px solid ${FLAG_TONES.kept.border}`,
+                              borderRadius: 8,
+                              padding: "8px 10px",
+                              fontSize: 12,
+                              lineHeight: 1.45,
+                              color: FLAG_TONES.kept.dark,
+                            }}
+                          >
+                            {keepHint}
+                          </div>
+                        )}
+                        <StaffFlagSummary
+                          activeFlags={activeFlags}
+                          clearances={selectedRequest.flagClearances ?? []}
+                          currentAppealId={selectedRequest.appeal_id}
+                          hideActive
+                        />
+                      </div>
+                    ) : (
+                      <StaffFlagSummary
+                        activeFlags={activeFlags}
+                        clearances={selectedRequest.flagClearances ?? []}
+                        currentAppealId={selectedRequest.appeal_id}
+                      />
+                    )
                   ) : (
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                       <div style={{ flex: "1 1 120px" }}>
@@ -3447,6 +3290,7 @@ function MyStudentsContent() {
               <div>
                 <label className="nstp-modal-label">
                   Review Comment / Notes
+                  {keepHint && !isDecisionDisabled ? " (required)" : ""}
                 </label>
                 {selectedRequest?.status === "Canceled" ? (
                   <div className="ms-req-modal-note" style={{ color: "var(--muted)" }}>
@@ -3508,7 +3352,8 @@ function MyStudentsContent() {
                     {isRejecting ? "Rejecting Request..." : "Reject Request"}
                   </button>
                   <button
-                    disabled={isPending || isDecisionDisabled || isApproving || !!leaderValidUntilError}
+                    disabled={isPending || isDecisionDisabled || isApproving || !!leaderValidUntilError || !!keepError}
+                    title={keepError ?? undefined}
                     onClick={async () => {
                       const requestStudent = students.find((s) => s.enrollment_id === selectedRequest.enrollment_id)
                       if (isLeaderRoleTransfer) {
@@ -3534,10 +3379,11 @@ function MyStudentsContent() {
                             selectedRequest.appeal_id,
                             {
                               action: applyPlan.isFlagCase
-                                ? clearFlag
+                                ? flagCodesToClear.length > 0
                                   ? "clear_flag"
                                   : "none"
                                 : applyPlan.action,
+                              flagCodes: applyPlan.isFlagCase ? flagCodesToClear : undefined,
                               attendanceSessionId:
                                 selectedRequest.attendanceSessionId,
                               sessionDate: applyDate,
@@ -3554,7 +3400,12 @@ function MyStudentsContent() {
                             resolutionNote
                           )
                       if (res.ok) {
-                        await refreshRequests()
+                        // The Daily Time Record too: a correction or cleared flag
+                        // changes the session (the live update can lag).
+                        await Promise.all([
+                          refreshRequests(),
+                          userId ? fetchStudents(userId) : Promise.resolve(),
+                        ])
                         setSelectedRequest(null)
                         setResolutionNote("")
                       } else {
@@ -3563,7 +3414,7 @@ function MyStudentsContent() {
                       setIsApproving(false)
                     }}
                     className="nstp-modal-btn nstp-modal-btn-primary"
-                    style={{ opacity: isPending || isDecisionDisabled || isApproving  || !!leaderValidUntilError ? 0.6 : 1, flex: 1 }}
+                    style={{ opacity: isPending || isDecisionDisabled || isApproving  || !!leaderValidUntilError || !!keepError ? 0.6 : 1, flex: 1 }}
                   >
                     {isApproving
                       ? applyPlan.isTimeRequest && !applyPlan.isFlagCase
@@ -3575,7 +3426,9 @@ function MyStudentsContent() {
                         ? "Approve & Apply"
                         : isLeaderRoleTransfer
                           ? "Approve & Assign Leader"
-                          : "Approve Request"}
+                          : (applyPlan.isFlagCase &&
+                              approveFlagsLabel(flagsToClearCount, activeFlagCount)) ||
+                            "Approve Request"}
                   </button>
                 </div>
               )}
@@ -3860,48 +3713,38 @@ function MyStudentsContent() {
           </div>
         </NstpModal>
 
-        <NstpModal
-          open={!!viewMap}
-          onClose={() => setViewMap(null)}
-          title="View Location"
-          size="lg"
-        >
-          {viewMap &&
-            (() => {
-              const locations = viewMap.session.locations
-              const hasCoords = locations?.some(
-                (loc) => loc.scanLat != null && loc.scanLong != null
-              )
-
-              if (hasCoords) {
-                return (
-                  <div
-                    style={{
-                      height: 550,
-                      borderRadius: 12,
-                      background: "#F3F4F6",
-                    }}
-                  >
-                    <Map
-                      student_name={viewMap.studentName}
-                      session={viewMap.session}
-                    />
-                  </div>
-                )
-              }
-
-              const isManual = locations?.some(
-                (loc) => loc.eventSource === "adviser_manual"
-              )
-              return (
-                <div className="ms-session-empty">
-                  {isManual
-                    ? "No location data available, this session was manually added by the facilitator."
-                    : "No location data recorded for this session."}
-                </div>
-              )
-            })()}
-        </NstpModal>
+        {/* Last, so it stacks above the student and request pop-ups it opens from. */}
+        <StaffSessionDetails
+          open={!!detailsSession}
+          onClose={() => setSessionDetails(null)}
+          session={detailsSession}
+          studentName={detailsStudent?.student_name ?? ""}
+          onEditSession={() => {
+            if (!detailsSession) return
+            const sess = detailsSession
+            setSessionDetails(null)
+            openEditSession(sess)
+          }}
+          canOpenRequest={(appealId) =>
+            appealId !== sessionDetails?.fromRequestId &&
+            pendingRequests.some((p) => p.appeal_id === appealId)
+          }
+          onOpenRequest={(appealId) => {
+            const r = pendingRequests.find((p) => p.appeal_id === appealId)
+            if (!r) return
+            setSessionDetails(null)
+            openRequest(r)
+          }}
+          onClearFlags={async (codes, note) => {
+            if (!detailsSession || !userId) return { ok: false, error: "Reload the page and try again." }
+            const res = await clearSessionFlags(detailsSession.id, codes, note)
+            // Refresh either way: on "already cleared" the box should show it.
+            // Requests too: each request's review shows its session's flags
+            // and flag history, and only request changes refresh that list.
+            await Promise.all([fetchStudents(userId), refreshRequests()])
+            return res
+          }}
+        />
       </div>
     </>
   )

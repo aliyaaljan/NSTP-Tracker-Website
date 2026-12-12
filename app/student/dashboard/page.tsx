@@ -7,6 +7,7 @@ import type { GeneratedStudent } from "@/components/student/ScannedStudents";
 import QuickAccess from "@/components/student/QuickAccess";
 
 import { useState, useEffect } from "react"
+import Link from "next/link"
 import { Montserrat } from "next/font/google"
 import Sidebar from "@/components/shared/ResponsiveStudentSidebar"
 import ProfilePill from "@/components/shared/StudentProfilePill"
@@ -17,9 +18,12 @@ import type { StudentFormView } from "@/lib/forms/submission-actions"
 import { getStudentRequests } from "@/lib/student/appeal-actions"
 import { createClient } from "@/lib/client"
 import { getInitials, formsToDocuments, formsToCalendarEvents } from "@/lib/student/dashboard-view"
-import { manilaClock } from "@/lib/student/leader/scan-history"
+import { manilaClock } from "@/lib/time/manila"
 import LoadingPage from "@/components/shared/LoadingPage"
 import { useStudent } from "@/app/student/StudentContext"
+import { ATTENDANCE_HISTORY_HREF } from "@/components/student/AttendanceHistory"
+import FlagNotice from "@/components/student/FlagNotice"
+import { getMyFlagSummary } from "@/lib/student/attendance-history-actions"
 
 const montserrat = Montserrat({
   subsets: ["latin"],
@@ -172,6 +176,20 @@ function HoursCard({
           }} />
         </div>
       </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+        <Link
+          href={ATTENDANCE_HISTORY_HREF}
+          style={{
+            fontSize: isMobile ? 12 : 13,
+            fontWeight: 600,
+            color: "#7B1D1D",
+            textDecoration: "none",
+            whiteSpace: "nowrap",
+          }}
+        >
+          View history →
+        </Link>
+      </div>
     </div>
   )
 }
@@ -191,7 +209,23 @@ export default function StudentDashboardPage() {
     { title: string; status: string; time: string }[]
   >([])
   const [loading, setLoading] = useState(true)
+  // Flagged sessions still needing an explanation (notice above the Hours card).
+  const [flagsToExplain, setFlagsToExplain] = useState(0)
   const { isLeader, isLoading: contextLoading } = useStudent()
+
+  useEffect(() => {
+    let cancelled = false
+    getMyFlagSummary()
+      .then((res) => {
+        if (cancelled) return
+        if (res.ok) setFlagsToExplain(res.data.needExplanation)
+        else console.error("[student/dashboard] flag summary failed", res.error)
+      })
+      .catch((err) => console.error("[student/dashboard] flag summary failed", err))
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     const accepted = localStorage.getItem("privacyAccepted")
@@ -541,6 +575,9 @@ export default function StudentDashboardPage() {
             </div>
           </div>
 
+          {/* Flagged sessions to explain (hidden when none) */}
+          <FlagNotice count={flagsToExplain} isMobile={isMobile} />
+
           {/* Hours Card */}
           <HoursCard
             rendered={hoursRendered}
@@ -559,8 +596,8 @@ export default function StudentDashboardPage() {
               }}>
                 <CalendarOverview
                   documentEvents={formsToCalendarEvents(formViews)}
-                  renderedDaysByMonth={dashboard?.renderedDaysByMonth ?? {}}
-                  renderedTimeByMonth={dashboard?.renderedTimeByMonth ?? {}}
+                  renderedDaysByYearMonth={dashboard?.renderedDaysByYearMonth ?? {}}
+                  renderedTimeByYearMonth={dashboard?.renderedTimeByYearMonth ?? {}}
                 />
               </div>
 

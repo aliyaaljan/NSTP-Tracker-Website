@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   ADMIN_FILTER_PANEL_OPTIONS_PER_COLUMN,
   countActiveFilters,
@@ -53,6 +53,148 @@ function FilterOptionLabel({
       />
       {optLabel}
     </label>
+  )
+}
+
+const DROPDOWN_WIDTH = 210
+
+/**
+ * A filter group shown as a button that opens a scrollable list of
+ * checkboxes (a search box once the list is long). Long names are cut with
+ * "…" and shown in full on hover.
+ */
+function DropdownGroup({
+  options,
+  checked,
+  onToggle,
+}: {
+  options: { value: string; label: string }[]
+  checked: string[]
+  onToggle: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    function onDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener("mousedown", onDown)
+    return () => document.removeEventListener("mousedown", onDown)
+  }, [open])
+
+  const selected = options.filter((o) => checked.includes(o.value))
+  const summary =
+    selected.length === 0
+      ? "All"
+      : selected.length === 1
+        ? selected[0].label
+        : `${selected.length} selected`
+  const q = query.trim().toLowerCase()
+  const shown = q ? options.filter((o) => o.label.toLowerCase().includes(q)) : options
+
+  return (
+    <div ref={ref} style={{ position: "relative", width: DROPDOWN_WIDTH }}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        title={selected.map((o) => o.label).join(", ") || undefined}
+        onClick={() => setOpen((o) => !o)}
+        style={{
+          width: "100%",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "6px 10px",
+          border: `1px solid ${selected.length > 0 ? COLORS.maroon : COLORS.border}`,
+          borderRadius: 8,
+          background: COLORS.white,
+          cursor: "pointer",
+          fontSize: 13,
+          fontFamily: FONT_BODY,
+          color: COLORS.text,
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {summary}
+        </span>
+        <i className={`ti ti-chevron-${open ? "up" : "down"}`} style={{ fontSize: 14, flexShrink: 0 }} />
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            left: 0,
+            width: DROPDOWN_WIDTH,
+            boxSizing: "border-box",
+            background: COLORS.white,
+            border: `1px solid ${COLORS.border}`,
+            borderRadius: 10,
+            boxShadow: "0 8px 24px rgba(0,0,0,0.12)",
+            zIndex: 110,
+            padding: 8,
+          }}
+        >
+          {options.length > 6 && (
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search"
+              autoFocus
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                padding: "5px 8px",
+                marginBottom: 6,
+                border: `1px solid ${COLORS.border}`,
+                borderRadius: 6,
+                fontSize: 12.5,
+                fontFamily: FONT_BODY,
+                outline: "none",
+              }}
+            />
+          )}
+          <div style={{ maxHeight: 220, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+            {shown.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: COLORS.muted, padding: "4px 2px" }}>No matches</div>
+            ) : (
+              shown.map((o) => (
+                <label
+                  key={o.value}
+                  title={o.label}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    cursor: "pointer",
+                    fontSize: 13,
+                    fontFamily: FONT_BODY,
+                    color: COLORS.text,
+                    minWidth: 0,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked.includes(o.value)}
+                    onChange={() => onToggle(o.value)}
+                    style={{ accentColor: COLORS.maroon, width: 14, height: 14, flexShrink: 0, cursor: "pointer" }}
+                  />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {o.label}
+                  </span>
+                </label>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -175,12 +317,21 @@ export function AdminFilterPanel({
               >
                 {group.label}
               </div>
+              {group.dropdown ? (
+                <DropdownGroup
+                  options={group.options}
+                  checked={checked}
+                  onToggle={(value) =>
+                    toggle(group.field, value, group.singleSelect === true)
+                  }
+                />
+              ) : (
               <div
                 style={{
                   display: "grid",
                   gridTemplateColumns:
                     columnCount === 1
-                      ? "max-content"
+                      ? "minmax(0, max-content)" // wraps a long label inside the group's max width
                       : `repeat(${columnCount}, minmax(0, 1fr))`,
                   gap: "6px 16px",
                 }}
@@ -197,6 +348,7 @@ export function AdminFilterPanel({
                   />
                 ))}
               </div>
+              )}
             </div>
           )
         })}

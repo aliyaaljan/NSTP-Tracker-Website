@@ -1,20 +1,19 @@
 "use client"
 
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect } from "react"
 import { Montserrat } from "next/font/google"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
 import type { StudentDashboardData } from "@/lib/student/dashboard-actions"
 import { getMyAttendanceHistory } from "@/lib/student/attendance-history-actions"
 import type { AttendanceHistoryRow } from "@/lib/student/attendance-history-actions"
 import { getInitials } from "@/lib/student/dashboard-view"
-import { 
-  IconUser, 
+import {
+  IconUser,
   IconBook,
-  IconChevronUp,
-  IconChevronDown,
   IconSettings
 } from "@tabler/icons-react"
 import LoadingPage from "@/components/shared/LoadingPage"
+import AttendanceHistoryCard from "@/components/student/AttendanceHistory"
 import { getNotificationPreferences, setEmailNotifications, setPushNotifications } from "@/lib/settings/NotificationPreferences"
 import { usePushSubscription } from "@/lib/push/usePushSubscription"
 
@@ -47,9 +46,6 @@ const C = {
 
 const COLLAPSED_W = 88
 const RAIL_MARGIN = 16
-
-type SortField = "date" | null;
-type SortDirection = "asc" | "desc" | null;
 
 interface ProfileProps {
   Sidebar: React.ComponentType
@@ -259,10 +255,7 @@ export default function Profile({ Sidebar, classTypeBadge = false }: ProfileProp
   const [dashboard, setDashboard] = useState<StudentDashboardData | null>(null)
   const [attendanceHistory, setAttendanceHistory] = useState<AttendanceHistoryRow[]>([])
   const [loadingHistory, setLoadingHistory] = useState(true)
-  const [currentPage, setCurrentPage] = useState(1)
-  const [pageSize, setPageSize] = useState(5)
-  const [sortField, setSortField] = useState<SortField>(null) 
-  const [sortDirection, setSortDirection] = useState<SortDirection>(null) 
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [isPageLoading, setIsPageLoading] = useState(true)
 
   useEffect(() => {
@@ -289,6 +282,7 @@ export default function Profile({ Sidebar, classTypeBadge = false }: ProfileProp
         setAttendanceHistory(historyRes.data)
       } else {
         console.error("[Profile] failed to load attendance history", historyRes.error)
+        setHistoryError(historyRes.error)
       }
       setLoadingHistory(false)
       setIsPageLoading(false)
@@ -296,29 +290,7 @@ export default function Profile({ Sidebar, classTypeBadge = false }: ProfileProp
     load()
   }, [])
 
-  // Sort then paginate
-  const sortedData = useMemo(() => {
-    if (!sortField || !sortDirection) {
-      return [...attendanceHistory]
-    }
-
-    return [...attendanceHistory].sort((a, b) => {
-      let comparison = 0
-      if (sortField === "date") {
-        comparison = new Date(a.date).getTime() - new Date(b.date).getTime()
-      }
-      return sortDirection === "asc" ? comparison : -comparison
-    })
-  }, [attendanceHistory, sortField, sortDirection])
-
-  // Pagination calculations
-  const totalEntries = sortedData.length
-  const totalPages = Math.max(1, Math.ceil(totalEntries / pageSize))
-  const startIndex = (currentPage - 1) * pageSize
-  const endIndex = Math.min(startIndex + pageSize, totalEntries)
-  const currentEntries = sortedData.slice(startIndex, endIndex)
-
-  // Loading page 
+  // Loading page
   if (isPageLoading) {
     return (
       <LoadingPage 
@@ -401,80 +373,6 @@ export default function Profile({ Sidebar, classTypeBadge = false }: ProfileProp
       return `${num.slice(0, 4)}-${num.slice(4, 6)}-${num.slice(6)}`
     }
     return num
-  }
-
-  const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr)
-    return date.toLocaleDateString('en-US', { 
-      month: 'short', 
-      day: 'numeric', 
-      year: 'numeric' 
-    })
-  }
-
-  // Sort function
-  const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      if (sortDirection === "asc") {
-        setSortDirection("desc")
-      } else if (sortDirection === "desc") {
-        setSortField(null)
-        setSortDirection(null)
-      }
-    } else {
-      setSortField(field)
-      setSortDirection("asc")
-    }
-    setCurrentPage(1)
-  }
-
-  const getSortIcons = (field: SortField) => {
-    const isActive = sortField === field
-    const isAsc = isActive && sortDirection === "asc"
-    const isDesc = isActive && sortDirection === "desc"
-
-    return (
-      <span style={{
-        display: "inline-flex",
-        flexDirection: "column",
-        alignItems: "center",
-        marginLeft: 4,
-        verticalAlign: "middle",
-        lineHeight: 1,
-      }}>
-        <IconChevronUp 
-          size={12} 
-          stroke={2} 
-          style={{ 
-            display: "block",
-            transition: "all 0.2s ease",
-            opacity: isAsc ? 1 : 0.35,
-            color: isAsc ? "#7B1D1D" : "#4A4A4A",
-            marginBottom: -2
-          }}
-        />
-        <IconChevronDown 
-          size={12} 
-          stroke={2} 
-          style={{ 
-            display: "block",
-            transition: "all 0.2s ease",
-            opacity: isDesc ? 1 : 0.35,
-            color: isDesc ? "#7B1D1D" : "#4A4A4A",
-            marginTop: -2
-          }}
-        />
-      </span>
-    )
-  }
-
-  const handlePageChange = (page: number) => {
-    setCurrentPage(Math.max(1, Math.min(page, totalPages)))
-  }
-
-  const handlePageSizeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    setPageSize(Number(e.target.value))
-    setCurrentPage(1)
   }
 
   // Check if data exists
@@ -832,532 +730,17 @@ export default function Profile({ Sidebar, classTypeBadge = false }: ProfileProp
             )}
           </div>
 
-          {/* Right side (rendered services) */}
-          <div style={{
-            background: C.cardBg,
-            borderRadius: 14,
-            border: `1px solid ${C.border}`,
-            boxShadow: C.cardShadow,
-            display: "flex",
-            flexDirection: "column",
-            overflow: "hidden",
-            height: "auto",
-            fontFamily: "'Montserrat', 'Fallback Montserrat'",
-            width: "100%", 
-            alignSelf: "start",
-          }}>
-            {/* Header */}
-            <div
-              style={{
-                padding: isSmallMobile ? "10px 12px" : isMobile ? "12px 16px" : "16px 20px",
-                borderBottom: `1px solid #E5E7EB`,
-                background: "#FFFFFF",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: 6,
-                flexShrink: 0,
-              }}
-            >
-              <div>
-                <div style={{
-                  fontSize: isSmallMobile ? "13px" : isMobile ? "14px" : "15px",
-                  fontWeight: 700,
-                  color: "#111827",
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                }}>
-                  Rendered Services
-                </div>
-                <div style={{
-                  fontSize: isSmallMobile ? "10px" : isMobile ? "11px" : "12px",
-                  color: "#6B7280",
-                  marginTop: 1,
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                }}>
-                  {totalEntries} entries
-                </div>
-              </div>
-            </div>
-
-            {/* Table */}
-            <div style={{
-              flex: 1,
-              overflow: "visible",
-              minHeight: 0,
-            }}>
-              {isMobile ? (
-                <div style={{ padding: isSmallMobile ? "6px" : "8px" }}>
-                  {loadingHistory ? (
-                    <div style={{ padding: "20px", textAlign: "center", color: "#6B7280", fontSize: isSmallMobile ? "12px" : "13px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>
-                      Loading attendance history…
-                    </div>
-                  ) : currentEntries.length === 0 ? (
-                    <div style={{ padding: "20px", textAlign: "center", color: "#6B7280", fontSize: isSmallMobile ? "12px" : "13px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>
-                      No attendance records yet.
-                    </div>
-                  ) : currentEntries.map((row, index) => (
-                    <div
-                      key={index}
-                      style={{
-                        background: "#FAFAFA",
-                        borderRadius: 8,
-                        padding: isSmallMobile ? "10px" : "12px",
-                        marginBottom: "6px",
-                        border: `1px solid ${C.border}`,
-                        fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                      }}
-                    >
-                      <div style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        marginBottom: 6,
-                      }}>
-                        <div>
-                          <span style={{ fontWeight: 700, color: C.textDark, fontSize: isSmallMobile ? "12px" : "13px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>
-                            {formatDate(row.date)}
-                          </span>
-                        </div>
-                        <span style={{
-                          fontWeight: 700,
-                          color: C.maroon,
-                          fontSize: isSmallMobile ? "13px" : "14px",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                        }}>
-                          {row.hours} hrs
-                        </span>
-                      </div>
-                      <div style={{
-                        display: "grid",
-                        gridTemplateColumns: isSmallMobile ? "1fr 1fr" : "1fr 1fr",
-                        gap: "2px 8px",
-                        fontSize: isSmallMobile ? "11px" : "12px",
-                        color: C.textSub,
-                      }}>
-                        <div>
-                          <span style={{ fontWeight: 600, color: C.textDark, fontSize: isSmallMobile ? "10px" : "11px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>QR Generated:</span>
-                          <span style={{ marginLeft: 3, fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>{row.qrGen}</span>
-                        </div>
-                        <div>
-                          <span style={{ fontWeight: 600, color: C.textDark, fontSize: isSmallMobile ? "10px" : "11px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>QR Scanned:</span>
-                          <span style={{ marginLeft: 3, fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>{row.qrScan}</span>
-                        </div>
-                        <div>
-                          <span style={{ fontWeight: 600, color: C.textDark, fontSize: isSmallMobile ? "10px" : "11px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>Time Out:</span>
-                          <span style={{ marginLeft: 3, fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>{row.timeOut}</span>
-                        </div>
-                        <div>
-                          <span style={{ fontWeight: 600, color: C.textDark, fontSize: isSmallMobile ? "10px" : "11px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>Site:</span>
-                          <span style={{
-                            display: "inline",
-                            color: C.textDark,
-                            fontSize: isSmallMobile ? "11px" : "12px",
-                            marginLeft: 3,
-                            fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                            wordBreak: "break-word",
-                          }}>
-                            {row.site}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <table style={{
-                  width: "100%",
-                  borderCollapse: "collapse",
-                  fontSize: isTablet ? "12px" : "13px",
-                  tableLayout: "fixed",
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                }}>
-                  <thead>
-                    <tr style={{
-                      borderBottom: `1px solid #E5E7EB`,
-                      background: "#F9FAFB",
-                    }}>
-                      <th 
-                        style={{
-                          textAlign: "left",
-                          padding: isTablet ? "8px 14px" : "10px 20px",
-                          fontWeight: 700,
-                          fontSize: isTablet ? "10px" : "11px",
-                          textTransform: "uppercase",
-                          letterSpacing: "0.8px",
-                          color: "#7B1D1D",
-                          width: "15%",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                          cursor: "pointer",
-                          userSelect: "none",
-                          transition: "background 0.2s ease",
-                        }}
-                        onClick={() => handleSort("date")}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = "#F5F5F7"
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = "#F9FAFB"
-                        }}
-                      >
-                        Date
-                        {getSortIcons("date")}
-                      </th>
-                      <th style={{
-                        textAlign: "center",
-                        padding: isTablet ? "8px 14px" : "10px 20px",
-                        fontWeight: 700,
-                        fontSize: isTablet ? "10px" : "11px",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.8px",
-                        color: "#7B1D1D",
-                        width: "25%",
-                        fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                      }}>
-                        QR Code
-                      </th>
-                      <th style={{
-                        textAlign: "center",
-                        padding: isTablet ? "8px 14px" : "10px 20px",
-                        fontWeight: 700,
-                        fontSize: isTablet ? "10px" : "11px",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.8px",
-                        color: "#7B1D1D",
-                        width: "15%",
-                        fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                      }}>
-                        Time Out
-                      </th>
-                      <th style={{
-                        textAlign: "center",
-                        padding: isTablet ? "8px 14px" : "10px 20px",
-                        fontWeight: 700,
-                        fontSize: isTablet ? "10px" : "11px",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.8px",
-                        color: "#7B1D1D",
-                        width: "15%",
-                        fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                      }}>
-                        Hours
-                      </th>
-                      <th style={{
-                        textAlign: "center",
-                        padding: isTablet ? "8px 14px" : "10px 20px",
-                        fontWeight: 700,
-                        fontSize: isTablet ? "10px" : "11px",
-                        textTransform: "uppercase",
-                        letterSpacing: "0.8px",
-                        color: "#7B1D1D",
-                        width: "30%",
-                        fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                      }}>
-                        Site
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {loadingHistory ? (
-                      <tr>
-                        <td colSpan={5} style={{ padding: "20px", textAlign: "center", color: "#6B7280", fontSize: isTablet ? "12px" : "13px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>
-                          Loading attendance history…
-                        </td>
-                      </tr>
-                    ) : currentEntries.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} style={{ padding: "20px", textAlign: "center", color: "#6B7280", fontSize: isTablet ? "12px" : "13px", fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>
-                          No attendance records yet.
-                        </td>
-                      </tr>
-                    ) : currentEntries.map((row, index) => (
-                      <tr
-                        key={index}
-                        style={{
-                          borderBottom: index < currentEntries.length - 1 ? `1px solid #F3F4F6` : "none",
-                          transition: "background 0.12s ease",
-                          cursor: "default",
-                        }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = "#FAFAFA"
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = "transparent"
-                        }}
-                      >
-                        <td style={{
-                          padding: isTablet ? "10px 14px" : "14px 20px",
-                          fontWeight: 600,
-                          color: "#111827",
-                          fontSize: isTablet ? "12px" : "13px",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                        }}>
-                          {formatDate(row.date)}
-                        </td>
-                        <td style={{
-                          padding: isTablet ? "10px 14px" : "14px 20px",
-                          color: "#6B7280",
-                          textAlign: "center",
-                          fontSize: isTablet ? "12px" : "13px",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                        }}>
-                          <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                            <div>
-                              <span style={{ fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>Generated: {row.qrGen}</span>
-                            </div>
-                            <div>
-                              <span style={{ fontFamily: "'Montserrat', 'Fallback Montserrat'" }}>Scanned: {row.qrScan}</span>
-                            </div>
-                          </div>
-                        </td>
-                        <td style={{
-                          padding: isTablet ? "10px 14px" : "14px 20px",
-                          color: "#6B7280",
-                          textAlign: "center",
-                          fontSize: isTablet ? "12px" : "13px",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                        }}>
-                          {row.timeOut}
-                        </td>
-                        <td style={{
-                          padding: isTablet ? "10px 14px" : "14px 20px",
-                          fontWeight: 700,
-                          color: "#7B1D1D",
-                          textAlign: "center",
-                          fontSize: isTablet ? "12px" : "13px",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                        }}>
-                          {row.hours}
-                          <span style={{
-                            fontSize: isTablet ? "10px" : "11px",
-                            fontWeight: 400,
-                            color: "#6B7280",
-                            marginLeft: 2,
-                            fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                          }}>
-                            hrs
-                          </span>
-                        </td>
-                        <td style={{
-                          padding: isTablet ? "10px 14px" : "14px 20px",
-                          textAlign: "center",
-                          fontSize: isTablet ? "12px" : "13px",
-                          color: "#6B7280",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                          wordBreak: "break-word",
-                        }}>
-                          {row.site}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            {/* Pagination */}
-            <div style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              padding: isSmallMobile ? "8px 10px" : isMobile ? "10px 14px" : "14px 20px",
-              borderTop: `1px solid #E5E7EB`,
-              gap: isSmallMobile ? "4px" : "8px",
-              flexShrink: 0,
-              background: "#FFFFFF",
-              fontFamily: "'Montserrat', 'Fallback Montserrat'",
-              flexWrap: "nowrap", 
-              overflow: "hidden", 
-            }}>
-              {/* Showing entries */}
-              <div style={{
-                fontSize: isSmallMobile ? "8px" : isMobile ? "10px" : "12px",
-                color: "#6B7280",
-                fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                flexShrink: 0,
-                whiteSpace: "nowrap",
-              }}>
-                Showing {totalEntries === 0 ? "0" : `${startIndex + 1}–${endIndex}`} of {totalEntries}
-              </div>
-
-              {/* Pagination */}
-              <div style={{
-                display: "flex",
-                alignItems: "center",
-                gap: isSmallMobile ? "1px" : "2px",
-                flexShrink: 0,
-                justifyContent: "center",
-              }}>
-                <button
-                  style={{
-                    minWidth: isSmallMobile ? "20px" : "28px",
-                    height: isSmallMobile ? "20px" : "28px",
-                    borderRadius: "4px",
-                    border: "1px solid #E5E7EB",
-                    background: "#FFFFFF",
-                    fontSize: isSmallMobile ? "9px" : "12px",
-                    fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                    fontWeight: 500,
-                    color: "#111827",
-                    cursor: currentPage === 1 ? "not-allowed" : "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    transition: "background 0.12s, border-color 0.12s",
-                    opacity: currentPage === 1 ? 0.35 : 1,
-                    padding: 0,
-                  }}
-                  disabled={currentPage === 1}
-                  onClick={() => handlePageChange(currentPage - 1)}
-                >
-                  &#8249;
-                </button>
-                
-                {(() => {
-                  const maxVisible = isSmallMobile ? 3 : 5;
-                  let pages = [];
-                  
-                  if (totalPages <= maxVisible + 2) {
-                    for (let i = 1; i <= totalPages; i++) {
-                      pages.push(i);
-                    }
-                  } else {
-                    pages.push(1);
-                    
-                    let start = Math.max(2, currentPage - Math.floor(maxVisible / 2));
-                    let end = Math.min(totalPages - 1, currentPage + Math.floor(maxVisible / 2));
-                    
-                    if (currentPage <= Math.floor(maxVisible / 2) + 1) {
-                      end = maxVisible;
-                    }
-                    if (currentPage >= totalPages - Math.floor(maxVisible / 2)) {
-                      start = totalPages - maxVisible + 1;
-                    }
-                    
-                    if (start > 2) {
-                      pages.push(-1); 
-                    }
-                    
-                    for (let i = start; i <= end; i++) {
-                      if (i > 1 && i < totalPages) {
-                        pages.push(i);
-                      }
-                    }
-                    
-                    if (end < totalPages - 1) {
-                      pages.push(-2); 
-                    }
-                    
-                    if (totalPages > 1) {
-                      pages.push(totalPages);
-                    }
-                  }
-                  
-                  return pages.map((p, index) => {
-                    if (p === -1 || p === -2) {
-                      return (
-                        <span key={`ellipsis-${index}`} style={{ 
-                          color: "#6B7280", 
-                          fontSize: isSmallMobile ? 8 : 12, 
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'", 
-                          padding: "0 2px" 
-                        }}>
-                          …
-                        </span>
-                      );
-                    }
-                    return (
-                      <button
-                        key={p}
-                        style={{
-                          minWidth: isSmallMobile ? "20px" : "28px",
-                          height: isSmallMobile ? "20px" : "28px",
-                          borderRadius: "4px",
-                          border: p === currentPage ? "1px solid #7B1D1D" : "1px solid #E5E7EB",
-                          background: p === currentPage ? "#7B1D1D" : "#FFFFFF",
-                          fontSize: isSmallMobile ? "9px" : "12px",
-                          fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                          fontWeight: p === currentPage ? 700 : 500,
-                          color: p === currentPage ? "#FFFFFF" : "#111827",
-                          cursor: "pointer",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          transition: "background 0.12s, border-color 0.12s",
-                          padding: 0,
-                        }}
-                        onClick={() => handlePageChange(p)}
-                      >
-                        {p}
-                      </button>
-                    );
-                  });
-                })()}
-                
-                <button
-                  style={{
-                    minWidth: isSmallMobile ? "20px" : "28px",
-                    height: isSmallMobile ? "20px" : "28px",
-                    borderRadius: "4px",
-                    border: "1px solid #E5E7EB",
-                    background: "#FFFFFF",
-                    fontSize: isSmallMobile ? "9px" : "12px",
-                    fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                    fontWeight: 500,
-                    color: "#111827",
-                    cursor: currentPage === totalPages ? "not-allowed" : "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    transition: "background 0.12s, border-color 0.12s",
-                    opacity: currentPage === totalPages ? 0.35 : 1,
-                    padding: 0,
-                  }}
-                  disabled={currentPage === totalPages}
-                  onClick={() => handlePageChange(currentPage + 1)}
-                >
-                  &#8250;
-                </button>
-              </div>
-
-              {/* Rows per page */}
-              <div style={{
-                display: "flex",
-                alignItems: "center",
-                gap: isSmallMobile ? "2px" : "4px",
-                fontSize: isSmallMobile ? "8px" : isMobile ? "10px" : "12px",
-                color: "#6B7280",
-                fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                flexShrink: 0,
-                whiteSpace: "nowrap",
-              }}>
-                <span style={{
-                  fontSize: isSmallMobile ? "7px" : isMobile ? "9px" : "12px",
-                  fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                }}>Rows per page:</span>
-                <select
-                  style={{
-                    border: "1.5px solid #E5E7EB",
-                    borderRadius: 4,
-                    padding: isSmallMobile ? "1px 4px" : "4px 8px",
-                    fontSize: isSmallMobile ? "8px" : isMobile ? "10px" : "12px",
-                    fontFamily: "'Montserrat', 'Fallback Montserrat'",
-                    color: "#111827",
-                    background: "#FFFFFF",
-                    cursor: "pointer",
-                    outline: "none",
-                    minWidth: isSmallMobile ? "32px" : "auto",
-                  }}
-                  value={pageSize}
-                  onChange={handlePageSizeChange}
-                >
-                  {[5, 10, 20, 50].map(n => (
-                    <option key={n} value={n}>{n}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
+          {/* Right side (recent sessions) */}
+          <AttendanceHistoryCard
+            variant="recent"
+            rows={attendanceHistory}
+            loading={loadingHistory}
+            error={historyError}
+            isMobile={isMobile}
+            isSmallMobile={isSmallMobile}
+            isTablet={isTablet}
+            classLabel={sectionName}
+          />
         </div>
       </main>
     </div>

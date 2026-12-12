@@ -25,6 +25,8 @@ create policy appeal_insert_self on public.appeal for insert to authenticated
     )
   );
 
+-- 2026-12-11: on-track / at-risk measure term progress from today in Manila
+-- (the DB clock zone is UTC).
 drop function if exists public.get_adviser_dashboard_data(uuid);
 
 create function public.get_adviser_dashboard_data(p_adviser_user_id uuid)
@@ -72,8 +74,8 @@ begin
       s.required_hour_total,
       count(sm.enrollment_id)::integer as total,
       count(sm.enrollment_id) filter (where sm.total_minutes::numeric >= s.required_hour_total*60)::integer as completed,
-      count(sm.enrollment_id) filter (where ((now()::date - t.start_date)::numeric/nullif((t.end_date - t.start_date), 0)*100 - (sm.total_minutes::numeric/nullif(s.required_hour_total*60, 0)*100) <= 20))::integer as on_track,
-      count(sm.enrollment_id) filter (where ((now()::date - t.start_date)::numeric/nullif((t.end_date - t.start_date), 0)*100 - (sm.total_minutes::numeric/nullif(s.required_hour_total*60, 0)*100) > 20))::integer as at_risk,
+      count(sm.enrollment_id) filter (where (((now() at time zone 'Asia/Manila')::date - t.start_date)::numeric/nullif((t.end_date - t.start_date), 0)*100 - (sm.total_minutes::numeric/nullif(s.required_hour_total*60, 0)*100) <= 20))::integer as on_track,
+      count(sm.enrollment_id) filter (where (((now() at time zone 'Asia/Manila')::date - t.start_date)::numeric/nullif((t.end_date - t.start_date), 0)*100 - (sm.total_minutes::numeric/nullif(s.required_hour_total*60, 0)*100) > 20))::integer as at_risk,
       jsonb_agg(json_build_object('name', u.full_name, 'pct', least(round(sm.total_minutes::numeric/nullif(s.required_hour_total*60, 0)*100), 100))) as students
     from section s
     join student_minutes sm on sm.section_id = s.section_id

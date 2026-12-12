@@ -3,11 +3,9 @@
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { lookupId } from "@/lib/lookups"
-import {
-  type ScanRecord,
-  manilaDateKey,
-  manilaClock,
-} from "@/lib/student/leader/scan-history"
+import type { ScanRecord } from "@/lib/student/leader/scan-history"
+import { scanSessionView } from "@/lib/student/leader/scan-history"
+import { manilaClock, manilaDateKey } from "@/lib/time/manila"
 
 export async function fetchLeaderScanHistory(): Promise<ScanRecord[]> {
   const supabase = await createSupabaseServerClient()
@@ -29,7 +27,8 @@ export async function fetchLeaderScanHistory(): Promise<ScanRecord[]> {
       generated_at,
       attendance_session:attendance_session_id (
         ended_at,
-        duration_minute
+        duration_minute,
+        attendance_session_status:attendance_session_status_id ( code )
       ),
       enrollment!inner (
         student_user_id,
@@ -56,13 +55,8 @@ export async function fetchLeaderScanHistory(): Promise<ScanRecord[]> {
 
     const sessionRaw = row.attendance_session
     const session = Array.isArray(sessionRaw) ? sessionRaw[0] : sessionRaw
-
-    const hours = session?.duration_minute
-      ? Number((session.duration_minute / 60).toFixed(2))
-      : 0
-    const timeOut = session?.ended_at
-      ? manilaClock(session.ended_at)
-      : "Ongoing"
+    const statusRaw = session?.attendance_session_status
+    const statusRow = Array.isArray(statusRaw) ? statusRaw[0] : statusRaw
 
     return {
       id: row.attendance_event_id,
@@ -70,9 +64,15 @@ export async function fetchLeaderScanHistory(): Promise<ScanRecord[]> {
       date: manilaDateKey(row.effective_at),
       generatedTime: manilaClock(row.generated_at),
       scannedTime: manilaClock(row.effective_at),
-      timeOut: timeOut,
-      hours: hours,
-      status: "Present",
+      ...scanSessionView(
+        session
+          ? {
+              code: statusRow?.code ?? null,
+              ended_at: session.ended_at ?? null,
+              duration_minute: session.duration_minute ?? null,
+            }
+          : null
+      ),
     }
   })
 }

@@ -14,6 +14,7 @@ import { NstpModal, ModalField, ModalRow } from "@/components/shared/Modal"
 import ConfirmDeleteModal from "@/components/admin/ConfirmDeleteModal"
 import DeleteImpactModal from "@/components/admin/DeleteImpactModal"
 import EditStudentModal from "@/components/admin/EditStudentModal"
+import StudentSessionsModal from "@/components/admin/StudentSessionsModal"
 import ImportStudentsModal from "@/components/admin/ImportStudentsModal"
 import { adminClickableRowProps } from "@/components/admin/admin-list-row"
 import {
@@ -160,6 +161,8 @@ export default function StudentListClient({
   const [importOpen, setImportOpen] = useState(false)
   const [detailStudent, setDetailStudent] = useState<StudentListRow | null>(null)
   const [editStudent, setEditStudent] = useState<StudentListRow | null>(null)
+  // "View sessions": takes the student pop-up's place; closing it brings that pop-up back.
+  const [sessionsStudent, setSessionsStudent] = useState<StudentListRow | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string
     name: string
@@ -627,7 +630,7 @@ export default function StudentListClient({
       />
       <ImportStudentsModal open={importOpen} onClose={() => setImportOpen(false)} />
 
-      {detailStudent && (
+      {detailStudent && !sessionsStudent && (
         <NstpModal
           open
           onClose={() => setDetailStudent(null)}
@@ -640,6 +643,11 @@ export default function StudentListClient({
             isDroppedView
               ? [
                   {
+                    label: "View sessions",
+                    variant: "secondary",
+                    onClick: () => setSessionsStudent(detailStudent),
+                  },
+                  {
                     label: "Delete Permanently",
                     variant: "danger",
                     disabled: isHardDeleting,
@@ -650,6 +658,11 @@ export default function StudentListClient({
                   },
                 ]
               : [
+                  {
+                    label: "View sessions",
+                    variant: "secondary",
+                    onClick: () => setSessionsStudent(detailStudent),
+                  },
                   {
                     label: "Edit",
                     variant: "primary",
@@ -704,6 +717,15 @@ export default function StudentListClient({
             </ModalField>
           </ModalRow>
         </NstpModal>
+      )}
+
+      {sessionsStudent && (
+        <StudentSessionsModal
+          key={sessionsStudent.enrollmentId}
+          student={sessionsStudent}
+          initials={initialsFromName(sessionsStudent.fullName)}
+          onClose={() => setSessionsStudent(null)}
+        />
       )}
 
       <EditStudentModal
