@@ -153,6 +153,11 @@ create policy system_settings_read on system_settings for select to authenticate
 alter table section enable row level security;
 create policy section_read on section for select to authenticated
   using (public.app_can_read_section(section_id));
+-- Admin edits (Admin → Classes → Edit) write through the user-context client so the
+-- class audit trigger names the admin (Concern 2 Step 3). Existed live-only before.
+drop policy if exists section_update on section;
+create policy section_update on section for update to authenticated
+  using (public.app_is_admin()) with check (public.app_is_admin());
 
 alter table section_geofence enable row level security;
 create policy section_geofence_read on section_geofence for select to authenticated

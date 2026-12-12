@@ -2,6 +2,7 @@ import { daysBetweenKeys, manilaTodayKey, manilaWeekStart } from "@/lib/time/man
 import { FONT_BODY, PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
+import { addSectionAuditNames } from "@/lib/admin/audit-log-lookups"
 import AdminProfilePill from "@/components/admin/AdminProfilePill"
 import DashboardToolbar from "@/components/admin/DashboardToolbar"
 import SectionProgressPanel from "@/components/admin/SectionProgressPanel"
@@ -1021,6 +1022,7 @@ export default async function AdminDashboardPage({
 
   // FORMAT FOR LOGGED RECENT ACTIVITIES
   const rawActivities = recentActivityRes.data || []
+  await addSectionAuditNames(supabase, rawActivities as any, dashboardUuidMap)
 
   const processedRecentActivity: RecentActivityItem[] = rawActivities
 

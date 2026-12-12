@@ -812,11 +812,35 @@ create trigger trg_audit_attendance_session after insert or update or delete on 
 drop trigger if exists trg_audit_enrollment on enrollment;
 create trigger trg_audit_enrollment after insert or update or delete on enrollment
   for each row execute function public.fn_audit_log();
+-- Classes (Concern 2 Step 3): created/deleted, and updated only when a field an
+-- admin or facilitator edits actually changes. Admin → Settings rewrites every
+-- class's required hours on each save; the WHEN keeps those no-op writes out.
+drop trigger if exists trg_audit_section_insert_delete on section;
+create trigger trg_audit_section_insert_delete after insert or delete on section
+  for each row execute function public.fn_audit_log();
+drop trigger if exists trg_audit_section_update on section;
+create trigger trg_audit_section_update after update on section
+  for each row
+  when ((old.daily_cutoff_time, old.required_hour_total, old.course_code,
+         old.adviser_user_id, old.section_status_id)
+        is distinct from
+        (new.daily_cutoff_time, new.required_hour_total, new.course_code,
+         new.adviser_user_id, new.section_status_id))
+  execute function public.fn_audit_log();
 
 -- Friendly labels for the core audited tables (form_* labels seeded in 0006).
 insert into audit_table_label (table_name, label) values
   ('app_user',           'user'),
   ('appeal',             'appeal'),
   ('attendance_session', 'attendance session'),
-  ('enrollment',         'enrollment')
+  ('enrollment',         'enrollment'),
+  ('section',            'class')
 on conflict (table_name) do nothing;
+
+insert into audit_field_label (table_name, field_name, label, field_type) values
+  ('section', 'daily_cutoff_time',   'daily cutoff',   'text'),
+  ('section', 'required_hour_total', 'required hours', 'number'),
+  ('section', 'course_code',         'course code',    'text'),
+  ('section', 'adviser_user_id',     'facilitator',    'lookup'),
+  ('section', 'section_status_id',   'status',         'lookup')
+on conflict (table_name, field_name) do nothing;

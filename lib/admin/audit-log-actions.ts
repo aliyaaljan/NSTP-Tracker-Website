@@ -14,6 +14,7 @@ import {
 } from "@/lib/admin/audit-log"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { getActiveTermMeta } from "@/lib/admin/active-term"
+import { addSectionAuditNames } from "@/lib/admin/audit-log-lookups"
 
 /**
  * Fetches everything the admin audit log page needs.
@@ -127,6 +128,8 @@ export async function getAuditLogData(
   if (error) {
     console.error("[getAuditLogData] audit_log_readable query failed", error)
   }
+
+  await addSectionAuditNames(supabase, (data as AuditLogDbRow[] | null) ?? [], dynamicUuidMap)
 
   // translate rows to human-readable text
   const dbEntries =

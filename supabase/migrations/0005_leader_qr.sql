@@ -2358,13 +2358,92 @@ begin
 end;
 $function$;
 
--- Lock down the two functions' execute surface.
+-- void_section_overdue_sessions — void_overdue_sessions() for every enrollment of
+-- one class (Concern 2 Step 3). Runs right after a cutoff change, so sessions the
+-- new cutoff makes overdue are voided at once instead of at the next cron run.
+-- Service role only (set_section_daily_cutoff, admin updateSection). Returns the count.
+create or replace function public.void_section_overdue_sessions(p_section_id uuid)
+returns integer
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_enrollment_id uuid;
+  v_total         integer := 0;
+begin
+  for v_enrollment_id in
+    select distinct att.enrollment_id
+    from   attendance_session att
+    join   enrollment e on e.enrollment_id = att.enrollment_id
+    join   attendance_session_status st
+           on st.attendance_session_status_id = att.attendance_session_status_id
+    where  e.section_id = p_section_id
+      and  st.code = 'open'
+  loop
+    v_total := v_total + public.void_overdue_sessions(v_enrollment_id);
+  end loop;
+  return v_total;
+end;
+$function$;
+
+-- set_section_daily_cutoff — the class's facilitator (or an admin) changes its daily
+-- cutoff from Profile & Settings → Class settings (Concern 2 Step 3; Decisions 2–4).
+-- Called through the user-context client, so auth.uid() is the editor and
+-- trg_audit_section_update names them in the audit log. Active classes only.
+-- Then voids the sessions the new cutoff makes overdue (the editor confirmed this
+-- in the warning pop-up). Returns how many sessions were voided.
+create or replace function public.set_section_daily_cutoff(p_section_id uuid, p_cutoff time)
+returns integer
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_old_cutoff  time;
+  v_status_code text;
+begin
+  if not coalesce(public.app_advises_section(p_section_id), false) then
+    raise exception 'not authorized to change this class''s cutoff';
+  end if;
+  if p_cutoff is null or p_cutoff >= time '24:00' then
+    raise exception 'invalid daily cutoff';
+  end if;
+
+  select s.daily_cutoff_time, ss.code
+    into v_old_cutoff, v_status_code
+  from   section s
+  join   section_status ss on ss.section_status_id = s.section_status_id
+  where  s.section_id = p_section_id
+  for update of s;
+
+  if not found then
+    raise exception 'class not found';
+  end if;
+  if v_status_code <> 'active' then
+    raise exception 'class is not active';
+  end if;
+
+  -- An unchanged value writes nothing, so no audit row.
+  if v_old_cutoff is distinct from p_cutoff then
+    update section set daily_cutoff_time = p_cutoff where section_id = p_section_id;
+  end if;
+
+  return public.void_section_overdue_sessions(p_section_id);
+end;
+$function$;
+
+-- Lock down these functions' execute surface.
 revoke execute on function public.create_attendance_session(uuid, date, time, time) from public;
 revoke execute on function public.create_attendance_session(uuid, date, time, time) from anon;
 grant  execute on function public.create_attendance_session(uuid, date, time, time) to authenticated;
 revoke execute on function public.automatic_cut_off_sessions() from public;
 revoke execute on function public.automatic_cut_off_sessions() from anon;
 revoke execute on function public.automatic_cut_off_sessions() from authenticated;
+revoke execute on function public.void_section_overdue_sessions(uuid) from public;
+revoke execute on function public.void_section_overdue_sessions(uuid) from anon;
+revoke execute on function public.void_section_overdue_sessions(uuid) from authenticated;
+revoke execute on function public.set_section_daily_cutoff(uuid, time) from public;
+revoke execute on function public.set_section_daily_cutoff(uuid, time) from anon;
+grant  execute on function public.set_section_daily_cutoff(uuid, time) to authenticated;
 
 -- Re-affirm the daily cutoff cron (idempotent by job name) where pg_cron is available.
 do $$

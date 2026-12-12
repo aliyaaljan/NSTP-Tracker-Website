@@ -23,6 +23,7 @@ import {
 } from "@/lib/admin/section-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { formatSectionCutoffTime } from "@/lib/shared/cutoff-time"
 import {
   getSectionDeleteImpact,
   isForeignKeyViolation,
@@ -272,7 +273,7 @@ export async function updateSection(
 
   const { data: current } = await service
     .from("section")
-    .select("adviser_user_id")
+    .select("adviser_user_id, daily_cutoff_time")
     .eq("section_id", payload.sectionId)
     .maybeSingle()
   if (!current) return { ok: false, error: "Class not found." }
@@ -285,7 +286,12 @@ export async function updateSection(
     if (adviserError) return { ok: false, error: adviserError }
   }
 
-  const { error } = await service
+  const cutoffChanged = formatSectionCutoffTime(current.daily_cutoff_time) !== payload.dailyCutoffTime
+
+  // User-context client so auth.uid() is the admin and the class audit trigger
+  // names them (Concern 2 Step 3). RLS: section_update, admin only (0002_rls.sql).
+  const supabase = await createSupabaseServerClient()
+  const { data: updated, error } = await supabase
     .from("section")
     .update({
       adviser_user_id: payload.adviserUserId,
@@ -293,9 +299,9 @@ export async function updateSection(
       section_status_id: sectionStatusId,
       required_hour_total: payload.requiredHourTotal,
       daily_cutoff_time: `${payload.dailyCutoffTime}:00`,
-      updated_at: new Date().toISOString(),
     })
     .eq("section_id", payload.sectionId)
+    .select("section_id")
 
   if (error) {
     if (error.code === "23505") {
@@ -303,6 +309,17 @@ export async function updateSection(
     }
     console.error("[updateSection]", error)
     return { ok: false, error: "Failed to update section." }
+  }
+  if (!updated || updated.length === 0) {
+    return { ok: false, error: "You don't have permission to edit this class." }
+  }
+
+  if (cutoffChanged) {
+    // Void what the new cutoff makes overdue now (the admin confirmed it in the pop-up).
+    const { error: voidError } = await service.rpc("void_section_overdue_sessions", {
+      p_section_id: payload.sectionId,
+    })
+    if (voidError) console.error("[updateSection] void after cutoff change failed", voidError)
   }
 
   return { ok: true }

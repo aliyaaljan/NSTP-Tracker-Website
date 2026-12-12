@@ -14,6 +14,7 @@ import { googleAvatarUrl } from "@/lib/auth/avatar"
 import LoadingPage from "@/components/shared/LoadingPage"
 import { PushNotification } from "@/components/shared/PushNotification"
 import { EmailNotification } from "@/components/shared/EmailNotification";
+import ClassSettingsCard from "@/components/facilitator/ClassSettingsCard"
 
 type RawProfileData = {
   full_name: string
@@ -132,11 +133,12 @@ export default function ProfilePage() {
                   avatarUrl={profile?.avatarUrl}
                 />
 
-                <div style={{ minWidth: 450, maxWidth: 800, flex: 1,}}>
+                <div className="mt-14" style={{ minWidth: 450, maxWidth: 800, flex: 1, display: "flex", flexDirection: "column", gap: 16 }}>
+                  <ClassSettingsCard />
                   {/* <div style={{ fontSize: 12, fontWeight: 500, color: "var(--muted)", letterSpacing: "0.4px", textTransform: "uppercase", margin: "0 0 8px 4px" }}>
                     Settings
                   </div> */}
-                  <div className="mt-14" style={{ background: "var(--white)", borderRadius: 12, border: "1px solid var(--border)", overflow: "hidden" }}>
+                  <div style={{ background: "var(--white)", borderRadius: 12, border: "1px solid var(--border)", overflow: "hidden" }}>
                     <PushNotification />
                     <EmailNotification />
                   </div>
