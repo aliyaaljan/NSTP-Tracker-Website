@@ -6,13 +6,16 @@ import { after } from "next/server"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { getActiveLeaderEnrollment } from "@/lib/auth/leader"
-import { resolveActiveStudentEnrollment } from "@/lib/student/enrollment"
+import { resolveActiveStudentEnrollment, type ActiveStudentEnrollment } from "@/lib/student/enrollment"
 import { parseUserAgent } from "@/lib/user-agent"
 import { encryptQrBinary, decryptQrToken, type DecryptedQr } from "@/lib/attendance/qr-crypto"
 import { lookupId } from "@/lib/lookups"
 import { getOrCreateDeviceId } from "@/lib/attendance/device-id"
 import { isValidGeo, LOCATION_REQUIRED, type GeoInput } from "@/lib/attendance/geo-validate"
 import { toStudentFlag, type FlagReason, type StudentFlag } from "@/lib/attendance/flag-reasons"
+import { isPastCutoffToday, pastCutoffMessage, voidedNotice } from "@/lib/attendance/cutoff"
+import { cutoffInstant } from "@/lib/attendance/cutoff-preview"
+import { formatSectionCutoffTime } from "@/lib/shared/cutoff-time"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -40,7 +43,13 @@ export type ScanErrorCode =
   | "unauthorized"
   | "already_open"
   | "replay"
+  | "past_cutoff"
   | "unknown"
+
+type SelfOk = { ok: true; result: AttendanceResult; flags: StudentFlag[] }
+export type SelfActionError = { ok: false; error: string; code?: "location_required" | "past_cutoff" }
+/** A time-out after the cutoff: the session was voided instead (Business Rule #1). */
+export type TimeOutVoided = { ok: false; code: "voided"; error: string; sessionId: string; cutoffAt: string }
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -79,18 +88,47 @@ async function readStudentFlags(
   return ((data?.flag_reasons ?? []) as FlagReason[]).map(toStudentFlag)
 }
 
-// Location is mandatory (Concern 1, Decision 2): every caller validates `geo`
-// with isValidGeo() before building the meta, and the RPCs re-check it.
-async function buildScannerMeta(geo: GeoInput) {
+// Location is mandatory (Concern 1, Decision 2), enforced by the RPCs. A null
+// geo is passed through so the RPC can apply the daily cutoff first: after it,
+// a time-in is refused and a time-out voids, neither of which needs GPS.
+async function buildScannerMeta(geo: GeoInput | null) {
   const dev = await getOrCreateDeviceId()
   return {
-    latitude: geo.latitude,
-    longitude: geo.longitude,
-    accuracy_meter: geo.accuracy_meter ?? null,
+    latitude: geo?.latitude ?? null,
+    longitude: geo?.longitude ?? null,
+    accuracy_meter: geo?.accuracy_meter ?? null,
     device_id: dev.deviceId,
     device_id_is_new: dev.isNew,
     ...(await getRequestClientMeta()),
   }
+}
+
+function todayCutoff(enrollment: ActiveStudentEnrollment | null): string | null {
+  return enrollment ? formatSectionCutoffTime(enrollment.section.daily_cutoff_time) : null
+}
+
+type SelfTimeOutRow =
+  | { event_type: "time_out"; session_id: string; effective_at: string }
+  | { event_type: "voided"; session_id: string; cutoff_at: string }
+
+// record_self_time_out's two outcomes: a credited time-out, or a voided session.
+async function finishTimeOut(
+  service: ReturnType<typeof createSupabaseServiceClient>,
+  enrollmentId: string,
+  data: unknown
+): Promise<SelfOk | TimeOutVoided> {
+  const row = data as SelfTimeOutRow
+  if (row?.event_type === "voided") {
+    return {
+      ok: false,
+      code: "voided",
+      sessionId: row.session_id,
+      cutoffAt: row.cutoff_at,
+      error: voidedNotice(row.cutoff_at).title,
+    }
+  }
+  const result = row as AttendanceResult
+  return { ok: true, result, flags: await readStudentFlags(service, result?.session_id, enrollmentId) }
 }
 
 // ---------------------------------------------------------------------------
@@ -100,14 +138,11 @@ async function buildScannerMeta(geo: GeoInput) {
 // Returns an AES-256-GCM encrypted token (opaque) + display-only metadata.
 // ---------------------------------------------------------------------------
 export async function generateQrToken(
-  geo: GeoInput
+  geo: GeoInput | null
 ): Promise<
-  { ok: true; token: string; display: QrDisplayInfo } | { ok: false; error: string }
+  | { ok: true; token: string; display: QrDisplayInfo }
+  | { ok: false; error: string; code?: "past_cutoff" }
 > {
-  if (!isValidGeo(geo)) {
-    return { ok: false, error: "Location is required to generate a QR." }
-  }
-
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
@@ -117,6 +152,16 @@ export async function generateQrToken(
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
   if (!enrollment) return { ok: false, error: "No active enrollment found" }
   const enrollmentId = enrollment.enrollmentId
+
+  // Daily cutoff first (Concern 2 Step 4): no QR after today's cutoff, since its
+  // scan would be refused.
+  const { daily_cutoff_time: cutoff } = enrollment.section
+  if (isPastCutoffToday(cutoff)) {
+    return { ok: false, code: "past_cutoff", error: pastCutoffMessage(cutoff) }
+  }
+  if (!isValidGeo(geo)) {
+    return { ok: false, error: "Location is required to generate a QR." }
+  }
 
   const nonce = randomBytes(32).toString("hex")
   const generatedAt = new Date()
@@ -254,6 +299,9 @@ export async function recordScan(
   if (error) {
     console.error("[recordScan] rpc failed", error)
     const msg = (error.message ?? "").toLowerCase()
+    if (msg.includes("past daily cutoff")) {
+      return { ok: false, error: pastCutoffMessage(error.details), code: "past_cutoff" }
+    }
     if (msg.includes("location required")) {
       return { ok: false, error: LOCATION_REQUIRED.scan, code: "location_required" }
     }
@@ -324,7 +372,13 @@ export async function recordScan(
 // Used by student time-out UI and leader self time-in/out toggle.
 // ---------------------------------------------------------------------------
 export async function getMyOpenSession(): Promise<
-  | { ok: true; session: { sessionId: string; startedAt: string; flags: StudentFlag[] } | null }
+  | {
+      ok: true
+      session: { sessionId: string; startedAt: string; flags: StudentFlag[]; cutoffAt: string | null } | null
+      /** Today's class cutoff "HH:MM" (null without an enrollment) and the server's clock. */
+      cutoff: string | null
+      serverNow: string
+    }
   | { ok: false; error: string }
 > {
   const supabase = await createSupabaseServerClient()
@@ -334,7 +388,8 @@ export async function getMyOpenSession(): Promise<
   if (!user) return { ok: false, error: "Not authenticated" }
 
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
-  if (!enrollment) return { ok: true, session: null }
+  const cutoff = todayCutoff(enrollment)
+  if (!enrollment) return { ok: true, session: null, cutoff, serverNow: new Date().toISOString() }
 
   const openStatusId = await lookupId("attendance_session_status", "open")
 
@@ -352,17 +407,36 @@ export async function getMyOpenSession(): Promise<
     return { ok: false, error: "Could not check session status." }
   }
 
-  if (!data) return { ok: true, session: null }
+  const serverNow = new Date().toISOString()
+  if (!data) return { ok: true, session: null, cutoff, serverNow }
 
   return {
     ok: true,
+    cutoff,
+    serverNow,
     session: {
       sessionId: data.attendance_session_id,
       startedAt: data.started_at,
       // student wording only (no staff message / meta)
       flags: ((data.flag_reasons ?? []) as FlagReason[]).map(toStudentFlag),
+      // the cutoff instant of the day this session started
+      cutoffAt: cutoff ? cutoffInstant(data.started_at, cutoff) : null,
     },
   }
+}
+
+// Today's cutoff window, for the dashboard's Generate QR pop-up.
+export async function getAttendanceWindow(): Promise<
+  { ok: true; cutoff: string | null; serverNow: string } | { ok: false; error: string }
+> {
+  const supabase = await createSupabaseServerClient()
+  const service = createSupabaseServiceClient()
+
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { ok: false, error: "Not authenticated" }
+
+  const enrollment = await resolveActiveStudentEnrollment(service, user.id)
+  return { ok: true, cutoff: todayCutoff(enrollment), serverNow: new Date().toISOString() }
 }
 
 // ---------------------------------------------------------------------------
@@ -371,23 +445,19 @@ export async function getMyOpenSession(): Promise<
 // studentGeo: the student's GPS at the moment of time-out. Required.
 // ---------------------------------------------------------------------------
 export async function recordStudentTimeOut(
-  studentGeo: GeoInput
-): Promise<
-  { ok: true; result: AttendanceResult; flags: StudentFlag[] } | { ok: false; error: string }
-> {
+  studentGeo: GeoInput | null
+): Promise<SelfOk | SelfActionError | TimeOutVoided> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
 
-  if (!isValidGeo(studentGeo)) return { ok: false, error: LOCATION_REQUIRED.time_out }
-
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
   if (!enrollment) return { ok: false, error: "No active enrollment found" }
   const enrollmentId = enrollment.enrollmentId
 
-  const meta = await buildScannerMeta(studentGeo)
+  const meta = await buildScannerMeta(isValidGeo(studentGeo) ? studentGeo : null)
 
   const { data, error } = await service.rpc("record_self_time_out", {
     p_enrollment_id: enrollmentId,
@@ -399,14 +469,12 @@ export async function recordStudentTimeOut(
   if (error) {
     console.error("[recordStudentTimeOut] rpc failed", error)
     if ((error.message ?? "").toLowerCase().includes("location required")) {
-      return { ok: false, error: LOCATION_REQUIRED.time_out }
+      return { ok: false, code: "location_required", error: LOCATION_REQUIRED.time_out }
     }
     return { ok: false, error: "Could not record time-out. You may not have an open session." }
   }
 
-  const result = data as AttendanceResult
-  const flags = await readStudentFlags(service, result?.session_id, enrollmentId)
-  return { ok: true, result, flags }
+  return finishTimeOut(service, enrollmentId, data)
 }
 
 // ---------------------------------------------------------------------------
@@ -415,22 +483,18 @@ export async function recordStudentTimeOut(
 // leaderGeo: the leader's GPS at the moment of time-in. Required.
 // ---------------------------------------------------------------------------
 export async function recordLeaderTimeIn(
-  leaderGeo: GeoInput
-): Promise<
-  { ok: true; result: AttendanceResult; flags: StudentFlag[] } | { ok: false; error: string }
-> {
+  leaderGeo: GeoInput | null
+): Promise<SelfOk | SelfActionError> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
 
-  if (!isValidGeo(leaderGeo)) return { ok: false, error: LOCATION_REQUIRED.time_in }
-
   const leaderEnrollment = await getActiveLeaderEnrollment(supabase, user.id)
   if (!leaderEnrollment) return { ok: false, error: "No active leader enrollment found" }
 
-  const meta = await buildScannerMeta(leaderGeo)
+  const meta = await buildScannerMeta(isValidGeo(leaderGeo) ? leaderGeo : null)
 
   const { data, error } = await service.rpc("record_leader_time_in", {
     p_enrollment_id: leaderEnrollment.enrollmentId,
@@ -440,8 +504,12 @@ export async function recordLeaderTimeIn(
 
   if (error) {
     console.error("[recordLeaderTimeIn] rpc failed", error)
-    if ((error.message ?? "").toLowerCase().includes("location required")) {
-      return { ok: false, error: LOCATION_REQUIRED.time_in }
+    const msg = (error.message ?? "").toLowerCase()
+    if (msg.includes("past daily cutoff")) {
+      return { ok: false, code: "past_cutoff", error: pastCutoffMessage(error.details) }
+    }
+    if (msg.includes("location required")) {
+      return { ok: false, code: "location_required", error: LOCATION_REQUIRED.time_in }
     }
     return { ok: false, error: "Could not record time-in. You may already have an open session." }
   }
@@ -457,22 +525,18 @@ export async function recordLeaderTimeIn(
 // leaderGeo: the leader's GPS at the moment of time-out. Required.
 // ---------------------------------------------------------------------------
 export async function recordLeaderTimeOut(
-  leaderGeo: GeoInput
-): Promise<
-  { ok: true; result: AttendanceResult; flags: StudentFlag[] } | { ok: false; error: string }
-> {
+  leaderGeo: GeoInput | null
+): Promise<SelfOk | SelfActionError | TimeOutVoided> {
   const supabase = await createSupabaseServerClient()
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
 
-  if (!isValidGeo(leaderGeo)) return { ok: false, error: LOCATION_REQUIRED.time_out }
-
   const leaderEnrollment = await getActiveLeaderEnrollment(supabase, user.id)
   if (!leaderEnrollment) return { ok: false, error: "No active leader enrollment found" }
 
-  const meta = await buildScannerMeta(leaderGeo)
+  const meta = await buildScannerMeta(isValidGeo(leaderGeo) ? leaderGeo : null)
 
   const { data, error } = await service.rpc("record_self_time_out", {
     p_enrollment_id: leaderEnrollment.enrollmentId,
@@ -484,12 +548,10 @@ export async function recordLeaderTimeOut(
   if (error) {
     console.error("[recordLeaderTimeOut] rpc failed", error)
     if ((error.message ?? "").toLowerCase().includes("location required")) {
-      return { ok: false, error: LOCATION_REQUIRED.time_out }
+      return { ok: false, code: "location_required", error: LOCATION_REQUIRED.time_out }
     }
     return { ok: false, error: "Could not record time-out. You may not have an open session." }
   }
 
-  const result = data as AttendanceResult
-  const flags = await readStudentFlags(service, result?.session_id, leaderEnrollment.enrollmentId)
-  return { ok: true, result, flags }
+  return finishTimeOut(service, leaderEnrollment.enrollmentId, data)
 }

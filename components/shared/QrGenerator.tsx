@@ -2,9 +2,11 @@
 
 import { manilaDateTime } from "@/lib/time/manila"
 import { useState, useEffect, useRef, useCallback } from "react"
-import { IconX, IconQrcode } from "@tabler/icons-react"
+import { IconX, IconQrcode, IconClockX } from "@tabler/icons-react"
 import { QRCodeSVG } from "qrcode.react"
-import { generateQrToken } from "@/lib/attendance/qr-actions"
+import { generateQrToken, getAttendanceWindow } from "@/lib/attendance/qr-actions"
+import { CLOSED_TITLE, QR_CLOSED_HINT, closedDetail, isPastCutoffToday } from "@/lib/attendance/cutoff"
+import { subscribeToAttendanceSignal } from "@/lib/attendance/realtime"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
 import { captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
 
@@ -29,6 +31,48 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
   const [locationDenied, setLocationDenied] = useState(false)
   const [loadingPhase, setLoadingPhase] = useState<"locating" | "generating" | null>(null)
   const [isMobile, setIsMobile] = useState(false)
+  // Today's cutoff on the server's clock (Business Rule #1): no QR after it.
+  const [cutoff, setCutoff] = useState<string | null>(null)
+  const [clockOffset, setClockOffset] = useState(0)
+  const [pastCutoff, setPastCutoff] = useState(false)
+  const [serverClosed, setServerClosed] = useState(false) // the server just refused a QR
+  const closed = pastCutoff || serverClosed
+  const closedRef = useRef(false)
+
+  // A fresh window is the truth: it also clears a refusal made on an old cutoff.
+  const loadWindow = useCallback(async () => {
+    try {
+      const res = await getAttendanceWindow()
+      if (!res.ok) return
+      setCutoff(res.cutoff)
+      setClockOffset(Date.parse(res.serverNow) - Date.now())
+      setServerClosed(false)
+    } catch (e) {
+      console.error("[QR] attendance window failed", e)
+    }
+  }, [])
+
+  // Now, and again whenever the class's cutoff changes (trg_section_cutoff_signal).
+  useEffect(() => {
+    loadWindow()
+    return subscribeToAttendanceSignal(() => loadWindow())
+  }, [loadWindow])
+
+  useEffect(() => {
+    const check = () => setPastCutoff(isPastCutoffToday(cutoff, new Date(Date.now() + clockOffset)))
+    check()
+    const id = setInterval(check, 1000)
+    return () => clearInterval(id)
+  }, [cutoff, clockOffset])
+
+  // Closing or reopening starts clean (same rule as the Attendance page).
+  useEffect(() => {
+    closedRef.current = closed
+    setToken(null)
+    setDisplay(null)
+    setError(null)
+    setGenerated(false)
+  }, [closed])
 
   useEffect(() => {
     const checkMobile = () => {
@@ -106,6 +150,12 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
       setLoadingPhase("generating")
       const res = await generateQrToken(result.geo)
       if (!res.ok) {
+        if (res.code === "past_cutoff") {
+          closedRef.current = true
+          setServerClosed(true)
+          loadWindow()
+          return
+        }
         setError(res.error)
         setToken(null)
         setDisplay(null)
@@ -129,7 +179,7 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
       generatingRef.current = false
       setLoadingPhase(null)
     }
-  }, [onGenerateSuccess])
+  }, [onGenerateSuccess, loadWindow])
 
   // Auto-refresh
   useEffect(() => {
@@ -139,6 +189,7 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
       const d = displayRef.current
       if (
         d &&
+        !closedRef.current &&
         new Date(d.expiresAt).getTime() <= Date.now() &&
         !generatingRef.current
       ) {
@@ -182,7 +233,13 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
         </div>
         
         <div className="generator-body">
-          {locationDenied ? (
+          {closed ? (
+            <div className="generator-error" role="status">
+              <IconClockX size={40} stroke={1.5} color="#7B1113" aria-hidden="true" />
+              <p style={{ fontSize: 15, fontWeight: 800, color: "#7B1113", margin: 0 }}>{CLOSED_TITLE}</p>
+              <p style={{ margin: 0 }}>{closedDetail(cutoff)}</p>
+            </div>
+          ) : locationDenied ? (
             <div className="generator-error">
               <IconQrcode size={40} stroke={1.5} />
               <p>Location access is required to generate a QR code.</p>
@@ -309,7 +366,9 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
         </div>
 
         <p className="generator-hint">
-          {locationDenied
+          {closed
+            ? QR_CLOSED_HINT
+            : locationDenied
             ? "Location access is required to generate QR codes"
             : loadingPhase
             ? "Please wait while we prepare your QR code"

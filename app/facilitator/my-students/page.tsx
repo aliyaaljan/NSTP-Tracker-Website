@@ -240,7 +240,7 @@ function deriveApplyPlan(r: PendingRequest | null): ApplyPlan {
         manilaHm(r.requestedTimeOut) ||
         manilaHm(r.session.endedAt),
       timeInLocked: true,
-      summary: "Restore this auto-timed-out session with the correct time-out.",
+      summary: "Restore this voided session with the correct time-out.",
     }
   }
   return {

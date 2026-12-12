@@ -34,6 +34,12 @@ export function subscribeToAttendanceSessions(
   }
 }
 
+/**
+ * The student's private signal channel (`attendance-user:<uid>`): "scanned" after a
+ * leader scans their QR (recordScan); "cutoff_changed" when their class's daily
+ * cutoff changes (trg_section_cutoff_signal). Either one means "re-read your
+ * attendance status".
+ */
 export function subscribeToAttendanceSignal(onSignal: () => void): () => void {
   const supabase = createClient()
   let channel: ReturnType<typeof supabase.channel> | null = null
@@ -47,6 +53,7 @@ export function subscribeToAttendanceSignal(onSignal: () => void): () => void {
     channel = supabase
       .channel(`attendance-user:${uid}`, { config: { private: true } })
       .on("broadcast", { event: "scanned" }, () => onSignal())
+      .on("broadcast", { event: "cutoff_changed" }, () => onSignal())
       .subscribe()
   })
 

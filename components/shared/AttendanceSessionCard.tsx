@@ -1,6 +1,7 @@
 "use client"
 
 import { IconPlayerPlay, IconPlayerStop } from "@tabler/icons-react"
+import { CLOSED_TITLE } from "@/lib/attendance/cutoff"
 
 const P = {
   green: "#14492E",
@@ -22,6 +23,8 @@ interface AttendanceSessionCardProps {
   onPrimary: () => void
   isMobile: boolean
   helperText?: string
+  /** After today's cutoff (Business Rule #1): no time-in, button disabled. */
+  closed?: boolean
 }
 
 export default function AttendanceSessionCard({
@@ -31,8 +34,9 @@ export default function AttendanceSessionCard({
   onPrimary,
   isMobile,
   helperText,
+  closed = false,
 }: AttendanceSessionCardProps) {
-  const disabled = pending || (mode === "timeoutOnly" && !isActive)
+  const disabled = pending || closed || (mode === "timeoutOnly" && !isActive)
 
   const showGreen = mode === "toggle" && !isActive
   const showMaroon = (mode === "toggle" && isActive) || (mode === "timeoutOnly" && isActive)
@@ -159,7 +163,9 @@ export default function AttendanceSessionCard({
             letterSpacing: "0.3px",
           }}
         >
-          {mode === "toggle"
+          {closed
+            ? CLOSED_TITLE
+            : mode === "toggle"
             ? isActive
               ? "Tap to end the session"
               : "Tap to begin the session"

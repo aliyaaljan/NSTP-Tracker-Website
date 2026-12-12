@@ -12,7 +12,9 @@ import { FlagHeadsUp } from "@/components/shared/attendance/SessionFlags"
 import type { StudentFlag } from "@/lib/attendance/flag-reasons"
 import { generateQrToken, getMyOpenSession, recordStudentTimeOut, recordLeaderTimeIn, recordLeaderTimeOut } from "@/lib/attendance/qr-actions"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
-import { captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
+import { callWithLocation, captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
+import { CLOSED_TITLE, closedDetail, isPastCutoffToday } from "@/lib/attendance/cutoff"
+import VoidedAtCutoffNotice from "@/components/student/VoidedAtCutoffNotice"
 import {
   subscribeToAttendanceSignal,
   subscribeToAttendanceSessions,
@@ -27,7 +29,7 @@ import {
   ChartStyles,
 } from "@/components/shared/ChartModule"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
-import { IconCalendar, IconClock } from "@tabler/icons-react"
+import { IconCalendar, IconClock, IconClockX } from "@tabler/icons-react"
 import { createClient } from "@/lib/client"
 import LoadingPage from "@/components/shared/LoadingPage"
 import { useStudent } from "@/app/student/StudentContext"
@@ -117,6 +119,14 @@ export default function QRGenerationPage() {
     sessionId: string | null
     flags: StudentFlag[]
   } | null>(null)
+  // Daily cutoff (Business Rule #1; Concern 2 Step 4), judged on the server's clock.
+  const [cutoff, setCutoff] = useState<string | null>(null) // today's class cutoff "HH:MM"
+  const [clockOffset, setClockOffset] = useState(0) // server − device clock, ms
+  const [sessionCutoffAt, setSessionCutoffAt] = useState<string | null>(null)
+  // Set when a late time-out voids the session (not named voidedNotice: that's the wording helper).
+  const [voidNotice, setVoidNotice] = useState<{ sessionId: string; cutoffAt: string } | null>(null)
+  const [qrErrorClosed, setQrErrorClosed] = useState(false) // the server said past_cutoff
+  const closedRef = useRef(false)
   const [timeoutPending, setTimeoutPending] = useState(false)
   const [timeoutFeedback, setTimeoutFeedback] = useState<string | undefined>(undefined)
   const [currentTime, setCurrentTime] = useState(new Date())
@@ -185,8 +195,13 @@ export default function QRGenerationPage() {
       return
     }
     const nowOpen = !!res.session
+    setCutoff(res.cutoff)
+    setClockOffset(Date.parse(res.serverNow) - Date.now())
+    setSessionCutoffAt(res.session?.cutoffAt ?? null)
+    setQrErrorClosed(false) // a fresh cutoff is the truth, not an earlier refusal
 
     if (initialLoadedRef.current && nowOpen && !prevOpenRef.current) {
+      setVoidNotice(null)
       setJustTimedOut(null)
       setJustTimedIn(true)
       playSuccessSound()
@@ -283,6 +298,7 @@ export default function QRGenerationPage() {
   const runGenerate = useCallback(async (opts?: { silent?: boolean }) => {
     if (generatingRef.current) return
     generatingRef.current = true
+    setQrErrorClosed(false)
     if (!opts?.silent) setLoadingPhase("locating")
     try {
       const result = await captureGeo()
@@ -297,6 +313,10 @@ export default function QRGenerationPage() {
       if (!opts?.silent) setLoadingPhase("generating")
       const res = await generateQrToken(result.geo)
       if (!res.ok) {
+        if (res.code === "past_cutoff") {
+          setQrErrorClosed(true)
+          loadSessionStatus() // resync the cutoff and server clock
+        }
         setError(res.error)
         setToken(null)
         setDisplay(null)
@@ -318,7 +338,7 @@ export default function QRGenerationPage() {
       generatingRef.current = false
       setLoadingPhase(null)
     }
-  }, [])
+  }, [loadSessionStatus])
 
   // Auto-refresh
   useEffect(() => {
@@ -326,6 +346,7 @@ export default function QRGenerationPage() {
     const PREFETCH_MS = 5000
     const id = setInterval(() => {
       setNow(Date.now())
+      if (closedRef.current) return // past the cutoff: a new QR would be refused
       const d = displayRef.current
       if (
         d &&
@@ -353,81 +374,110 @@ export default function QRGenerationPage() {
     })
     setOpenSessionId(null)
     setOpenFlags([])
+    setVoidNotice(null)
     setJustTimedIn(false)
     if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
   }
+
+  // A late time-out: the server voided the session instead (Business Rule #1).
+  const showVoided = (sessionId: string, cutoffAt: string) => {
+    loadSeqRef.current++
+    prevOpenRef.current = false
+    setHasOpenSession(false)
+    setSessionStartedAt(null)
+    setSessionCutoffAt(null)
+    setOpenSessionId(null)
+    setOpenFlags([])
+    setJustTimedIn(false)
+    setJustTimedOut(null)
+    setTimeoutFeedback(undefined)
+    if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
+    setVoidNotice({ sessionId, cutoffAt })
+  }
+
+  // Derived from the once-a-second clock, corrected to the server's.
+  const serverNow = new Date(currentTime.getTime() + clockOffset)
+  const closedNow = !hasOpenSession && isPastCutoffToday(cutoff, serverNow)
+  const sessionOverdue =
+    hasOpenSession && !!sessionCutoffAt && serverNow.getTime() > Date.parse(sessionCutoffAt)
+
+  // The QR box is closed when today's cutoff has passed (server clock) or the server
+  // just refused a QR. Closing or reopening starts clean: no QR on screen after the
+  // cutoff, and the Generate button (not a stale error) once attendance reopens.
+  const qrClosed = closedNow || qrErrorClosed
+  useEffect(() => {
+    closedRef.current = qrClosed
+    setGenerated(false)
+    setToken(null)
+    setDisplay(null)
+    setError(null)
+  }, [qrClosed])
 
   const handleTimeOut = async () => {
     if (timeoutPending) return
     const startedAt = sessionStartedAt
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
-
-    // Location is mandatory (Concern 1, Decision 2): no GPS → don't call the server.
-    const geoResult = await captureGeo()
-    if (!geoResult.ok) {
-      setTimeoutFeedback(geoErrorMessage(geoResult.reason))
+    try {
+      // Location is mandatory before the cutoff (Concern 1); after it, the
+      // server voids without it (Concern 2 Step 4).
+      const res = await callWithLocation(sessionOverdue, recordStudentTimeOut)
+      if (res.ok) {
+        loadSeqRef.current++
+        prevOpenRef.current = false
+        setHasOpenSession(false)
+        setSessionStartedAt(null)
+        setTimeoutFeedback(undefined)
+        showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
+      } else if (res.code === "voided") {
+        showVoided(res.sessionId, res.cutoffAt)
+      } else {
+        setTimeoutFeedback(res.error)
+      }
+    } finally {
       setTimeoutPending(false)
-      return
     }
-    const geo = geoResult.geo
-
-    const res = await recordStudentTimeOut(geo)
-    if (res.ok) {
-      loadSeqRef.current++
-      prevOpenRef.current = false
-      setHasOpenSession(false)
-      setSessionStartedAt(null)
-      setTimeoutFeedback(undefined)
-      showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
-    } else {
-      setTimeoutFeedback(res.error)
-    }
-
-    setTimeoutPending(false)
   }
 
   // Leader toggle
   const handleLeaderToggle = async () => {
     if (timeoutPending) return
+    if (!hasOpenSession && closedNow) return // the button is disabled; belt and braces
     const startedAt = sessionStartedAt
     setTimeoutPending(true)
     setTimeoutFeedback(undefined)
-
-    // Location is mandatory (Concern 1, Decision 2): no GPS → don't call the server.
-    const geoResult = await captureGeo()
-    if (!geoResult.ok) {
-      setTimeoutFeedback(geoErrorMessage(geoResult.reason))
+    try {
+      if (!hasOpenSession) {
+        const res = await callWithLocation(false, recordLeaderTimeIn)
+        if (res.ok) {
+          setVoidNotice(null)
+          setJustTimedOut(null)
+          setHasOpenSession(true)
+          setOpenSessionId(res.result?.session_id ?? null)
+          setOpenFlags(res.flags ?? [])
+          setTimeoutFeedback(undefined)
+          loadSessionStatus()
+        } else {
+          setTimeoutFeedback(res.error)
+          if (res.code === "past_cutoff") loadSessionStatus()
+        }
+      } else {
+        const res = await callWithLocation(sessionOverdue, recordLeaderTimeOut)
+        if (res.ok) {
+          setHasOpenSession(false)
+          setTimeoutFeedback(undefined)
+          showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
+          loadSessionStatus()
+        } else if (res.code === "voided") {
+          showVoided(res.sessionId, res.cutoffAt)
+          loadSessionStatus()
+        } else {
+          setTimeoutFeedback(res.error)
+        }
+      }
+    } finally {
       setTimeoutPending(false)
-      return
     }
-    const geo = geoResult.geo
-
-    if (!hasOpenSession) {
-      const res = await recordLeaderTimeIn(geo)
-      if (res.ok) {
-        setJustTimedOut(null)
-        setHasOpenSession(true)
-        setOpenSessionId(res.result?.session_id ?? null)
-        setOpenFlags(res.flags ?? [])
-        setTimeoutFeedback(undefined)
-        loadSessionStatus()
-      } else {
-        setTimeoutFeedback(res.error)
-      }
-    } else {
-      const res = await recordLeaderTimeOut(geo)
-      if (res.ok) {
-        setHasOpenSession(false)
-        setTimeoutFeedback(undefined)
-        showTimedOut(res.result?.effective_at, startedAt, res.result?.session_id ?? null, res.flags ?? [])
-        loadSessionStatus()
-      } else {
-        setTimeoutFeedback(res.error)
-      }
-    }
-
-    setTimeoutPending(false)
   }
 
   const timeLabel = display
@@ -1180,6 +1230,14 @@ export default function QRGenerationPage() {
             </div>
           )}
 
+          {voidNotice && !hasOpenSession && (
+            <VoidedAtCutoffNotice
+              sessionId={voidNotice.sessionId}
+              cutoffAt={voidNotice.cutoffAt}
+              isSmallMobile={isSmallMobile}
+            />
+          )}
+
           {justTimedOut && !hasOpenSession && (
             <div
               role="status"
@@ -1250,7 +1308,8 @@ export default function QRGenerationPage() {
               pending={timeoutPending}
               onPrimary={handleLeaderToggle}
               isMobile={isMobile}
-              helperText={timeoutFeedback ?? sessionHelperText}
+              closed={closedNow}
+              helperText={closedNow ? closedDetail(cutoff) : timeoutFeedback ?? sessionHelperText}
             />
           ) : (
             <div className="qr-box">
@@ -1289,18 +1348,30 @@ export default function QRGenerationPage() {
                     ATTENDANCE QR
                   </h2>
 
-                  <p
-                    style={{
-                      fontSize: isSmallMobile ? 11 : isMobile ? 12 : 13,
-                      color: "#7A7A7A",
-                      marginTop: isSmallMobile ? 4 : 8,
-                    }}
-                  >
-                    Scan this QR code to record attendance
-                  </p>
+                  {!qrClosed && (
+                    <p
+                      style={{
+                        fontSize: isSmallMobile ? 11 : isMobile ? 12 : 13,
+                        color: "#7A7A7A",
+                        marginTop: isSmallMobile ? 4 : 8,
+                      }}
+                    >
+                      Scan this QR code to record attendance
+                    </p>
+                  )}
                 </div>
 
-                {loadingPhase ? (
+                {qrClosed ? (
+                  <div className="qr-message" role="status">
+                    <IconClockX size={isSmallMobile ? 40 : 48} stroke={1.5} color={C.maroon} aria-hidden="true" />
+                    <p style={{ fontSize: isSmallMobile ? 14 : 16, fontWeight: 800, color: C.maroon, margin: 0 }}>
+                      {CLOSED_TITLE}
+                    </p>
+                    <p style={{ fontSize: isSmallMobile ? 12 : 13, fontWeight: 500, color: "#7A7A7A", maxWidth: 280, margin: 0 }}>
+                      {closedDetail(cutoff)}
+                    </p>
+                  </div>
+                ) : loadingPhase ? (
                   <div className="qr-loading">
                     <div className="qr-spinner" />
                     <p

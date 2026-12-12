@@ -853,6 +853,9 @@ grant  execute on function public.get_leader_section_dashboard() to authenticate
 --    'location required'; no student QR-generation GPS → 'qr location missing'.
 --    Both refuse the scan (the raise rolls back the nonce consume); no flag is
 --    created for a missing location.
+--    Daily cutoff (Concern 2 Step 4): after today's cutoff → 'past daily cutoff'
+--    (DETAIL = HH24:MI), checked before the location check; stale open sessions
+--    are voided before the open-session guard.
 -- ============================================================
 drop function if exists public.record_attendance_scan(uuid, text, uuid, jsonb, jsonb);
 
@@ -895,6 +898,7 @@ declare
   v_dist           numeric;
   v_allowed        numeric;
   v_reason         jsonb;
+  v_cutoff         time;
 begin
   select attendance_event_type_id     into v_type_time_in from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_qr    from public.attendance_event_source   where code = 'qr_scan';
@@ -935,6 +939,19 @@ begin
     raise exception 'not authorised to scan for this section';
   end if;
 
+  -- Daily cutoff (Business Rule #1; Concern 2 Step 4): no time-in after today's
+  -- cutoff. Checked before the location check (a refused time-in needs no GPS)
+  -- and before the CAS consume (the QR isn't burned). DETAIL = the cutoff ("HH24:MI"),
+  -- which the app puts in its message.
+  select s.daily_cutoff_time into v_cutoff
+  from   public.section s
+  where  s.section_id = v_section_id;
+
+  if now() > public.section_cutoff_at(now(), v_cutoff) then
+    raise exception 'past daily cutoff'
+      using detail = to_char(date '2000-01-01' + v_cutoff, 'HH24:MI');
+  end if;
+
   -- Location is required: refuse a scan without the scanner's GPS.
   if (p_scan_meta->>'latitude') is null or (p_scan_meta->>'longitude') is null then
     raise exception 'location required';
@@ -943,6 +960,10 @@ begin
   select u.full_name into v_student_name
   from   public.app_user u
   where  u.app_user_id = v_student_user;
+
+  -- A session left open on an earlier day (past its own cutoff) is voided first,
+  -- so it can't block today's time-in.
+  perform public.void_overdue_sessions(p_enrollment_id);
 
   -- Guard: student must not already have an open session
   if exists (
@@ -1242,6 +1263,9 @@ revoke execute on function public.record_attendance_scan(uuid, text, uuid, jsonb
 --    (p_meta) against their site via site_proximity(); advisory only.
 --    Location is required (Concern 1, Decision 2): no GPS in p_meta →
 --    'location required'; no flag is created for a missing location.
+--    Daily cutoff (Concern 2 Step 4): after today's cutoff → 'past daily cutoff'
+--    (DETAIL = HH24:MI), checked before the location check; stale open sessions
+--    are voided before the open-session guard.
 -- ============================================================
 create or replace function public.record_leader_time_in(
   p_enrollment_id uuid,
@@ -1260,6 +1284,7 @@ declare
   v_at             text;
   v_reasons        jsonb := '[]'::jsonb;
   v_reason         jsonb;
+  v_cutoff         time;
 begin
   select attendance_event_type_id     into v_type_time_in  from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_leader  from public.attendance_event_source   where code = 'self_leader';
@@ -1279,10 +1304,28 @@ begin
     raise exception 'actor does not own this enrollment or is not an active leader';
   end if;
 
+  -- Daily cutoff (Business Rule #1; Concern 2 Step 4): no time-in after today's
+  -- cutoff. Checked before the location check (a refused time-in needs no GPS)
+  -- so the leader isn't asked for GPS to hear "closed". DETAIL = the cutoff ("HH24:MI"),
+  -- which the app puts in its message.
+  select s.daily_cutoff_time into v_cutoff
+  from   public.enrollment e
+  join   public.section    s on s.section_id = e.section_id
+  where  e.enrollment_id = p_enrollment_id;
+
+  if now() > public.section_cutoff_at(now(), v_cutoff) then
+    raise exception 'past daily cutoff'
+      using detail = to_char(date '2000-01-01' + v_cutoff, 'HH24:MI');
+  end if;
+
   -- Location is required: refuse a time-in without the leader's GPS.
   if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
     raise exception 'location required';
   end if;
+
+  -- A session left open on an earlier day (past its own cutoff) is voided first,
+  -- so it can't block today's time-in.
+  perform public.void_overdue_sessions(p_enrollment_id);
 
   -- Guard: must not already have an open session on this enrollment
   if exists (
@@ -1377,6 +1420,9 @@ revoke execute on function public.record_leader_time_in(uuid, uuid, jsonb) from 
 --    CAS close: UPDATE ... WHERE status = open; 0 rows → no open session.
 --    Location is required (Concern 1, Decision 2): no GPS in p_meta →
 --    'location required'; no flag is created for a missing location.
+--    Past the session's daily cutoff (Concern 2 Step 4) → the session is voided
+--    and returned as {event_type:'voided', session_id, cutoff_at}; checked
+--    before the location check.
 -- ============================================================
 create or replace function public.record_self_time_out(
   p_enrollment_id uuid,
@@ -1408,6 +1454,7 @@ declare
   v_actor_browser  text;
   v_actor_os       text;
   v_tin            record;
+  v_cutoff_at      timestamptz;
 begin
   if p_source_code not in ('self_student', 'self_leader') then
     raise exception 'invalid source code: %', p_source_code;
@@ -1441,21 +1488,39 @@ begin
     raise exception 'actor is not authorised to close this enrollment';
   end if;
 
-  -- Location is required: refuse a time-out without the actor's GPS.
-  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
-    raise exception 'location required';
-  end if;
-
-  -- Resolve the open session up front so the flag rules can reference it.
-  select attendance_session_id into v_open_session
-  from   public.attendance_session
-  where  enrollment_id                = p_enrollment_id
-    and  attendance_session_status_id = v_status_open
-  order by started_at desc
+  -- Resolve the open session up front so the flag rules can reference it, and
+  -- the instant its class's cutoff falls on the Manila day it started (Business
+  -- Rule #1).
+  select att.attendance_session_id,
+         public.section_cutoff_at(att.started_at, s.daily_cutoff_time)
+    into v_open_session, v_cutoff_at
+  from   public.attendance_session att
+  join   public.enrollment e on e.enrollment_id = att.enrollment_id
+  join   public.section    s on s.section_id   = e.section_id
+  where  att.enrollment_id                = p_enrollment_id
+    and  att.attendance_session_status_id = v_status_open
+  order by att.started_at desc
   limit 1;
 
   if v_open_session is null then
     raise exception 'no open attendance session found for this enrollment';
+  end if;
+
+  -- Past its cutoff (Concern 2 Step 4): a late time-out is not credited; the
+  -- session is voided (0 hours) like the cron would. Checked before the location
+  -- check (a void needs no GPS). RETURNED, not raised: a raise would roll the
+  -- void back.
+  if now() > v_cutoff_at then
+    perform public.void_overdue_sessions(p_enrollment_id);
+    return jsonb_build_object(
+      'event_type', 'voided',
+      'session_id', v_open_session,
+      'cutoff_at',  v_cutoff_at);
+  end if;
+
+  -- Location is required: refuse a time-out without the actor's GPS.
+  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
+    raise exception 'location required';
   end if;
 
   v_effective_at := now();
@@ -2431,6 +2496,36 @@ begin
 end;
 $function$;
 
+-- notify_section_cutoff_change: when a class's daily cutoff changes (facilitator
+-- Class settings or admin Edit Class), signal each of its students on their private
+-- `attendance-user:<uid>` channel, event 'cutoff_changed' (Concern 2 Step 4
+-- follow-up). An open Attendance page or QR pop-up then re-reads today's cutoff
+-- at once instead of on the next reload. Empty payload: the page re-reads
+-- everything itself. Receiving is limited to the user's own topic by
+-- "attendance signal: receive own". realtime.send() only warns on failure, so the
+-- cutoff save never fails because of it. Trigger function only (no grants).
+create or replace function public.notify_section_cutoff_change()
+returns trigger
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_student_user_id uuid;
+begin
+  for v_student_user_id in
+    select distinct e.student_user_id
+    from   enrollment e
+    join   enrollment_status es on es.enrollment_status_id = e.enrollment_status_id
+    where  e.section_id = new.section_id
+      and  es.code = 'active'
+  loop
+    perform realtime.send('{}'::jsonb, 'cutoff_changed',
+                          'attendance-user:' || v_student_user_id::text, true);
+  end loop;
+  return null;
+end;
+$function$;
+
 -- Lock down these functions' execute surface.
 revoke execute on function public.create_attendance_session(uuid, date, time, time) from public;
 revoke execute on function public.create_attendance_session(uuid, date, time, time) from anon;
@@ -2444,6 +2539,15 @@ revoke execute on function public.void_section_overdue_sessions(uuid) from authe
 revoke execute on function public.set_section_daily_cutoff(uuid, time) from public;
 revoke execute on function public.set_section_daily_cutoff(uuid, time) from anon;
 grant  execute on function public.set_section_daily_cutoff(uuid, time) to authenticated;
+revoke execute on function public.notify_section_cutoff_change() from public;
+revoke execute on function public.notify_section_cutoff_change() from anon, authenticated;
+
+-- Fires only on a real change of the cutoff (the admin form always re-sends it).
+create or replace trigger trg_section_cutoff_signal
+  after update of daily_cutoff_time on public.section
+  for each row
+  when (old.daily_cutoff_time is distinct from new.daily_cutoff_time)
+  execute function public.notify_section_cutoff_change();
 
 -- Re-affirm the daily cutoff cron (idempotent by job name) where pg_cron is available.
 do $$
@@ -2454,15 +2558,35 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- Realtime Broadcast authorization for the per-user "you've been scanned"
--- signal. recordScan() sends a private broadcast on `attendance-user:<uid>`;
--- this policy lets an authenticated user RECEIVE only on their own topic, so
--- no one can listen in on another student's scans. Sending is done with the
--- service-role key, which bypasses RLS. Idempotent.
+-- Realtime Broadcast authorization: private channels are owner-only.
+-- There are two kinds of private channel, each named after the one user who
+-- may listen on it:
+--   * `attendance-user:<uid>`: the student's signal channel. recordScan()
+--     sends "scanned" (service role) and trg_section_cutoff_signal sends
+--     "cutoff_changed".
+--   * `adviser:<uid>`: the facilitator's live-update channel
+--     (lib/hooks/broadcastListener.ts). The broadcast_* triggers below feed it
+--     full appeal / attendance_session / enrollment / form rows. That is staff
+--     data: flag text with device ids, IPs and other students' names.
+-- Each kind has a permissive policy that lets a user receive on their own
+-- topic. A RESTRICTIVE policy is ANDed with every permissive one and allows
+-- only the user's own topics. So no open policy, even one added by hand, can
+-- let a user listen on someone else's channel. The live DB had such a policy
+-- ("Authenticated users can receive broadcasts", using (true)), found
+-- 2026-12-13. Under the restrictive policy it does nothing, and this block
+-- drops it.
+-- A new kind of private channel needs its own receive policy AND a new line in
+-- the restrictive policy; otherwise Realtime refuses to subscribe
+-- ("Unauthorized").
+-- Messages are sent by the service role or by security-definer triggers, both
+-- of which bypass RLS. There is no INSERT policy, so clients can't send on
+-- private channels. Idempotent.
 -- ---------------------------------------------------------------------------
 do $$
 begin
   if to_regclass('realtime.messages') is not null then
+    drop policy if exists "Authenticated users can receive broadcasts" on realtime.messages;
+
     drop policy if exists "attendance signal: receive own" on realtime.messages;
     create policy "attendance signal: receive own"
       on realtime.messages
@@ -2471,6 +2595,27 @@ begin
       using (
         extension = 'broadcast'
         and topic = 'attendance-user:' || (select auth.uid())::text
+      );
+
+    drop policy if exists "adviser channel: receive own" on realtime.messages;
+    create policy "adviser channel: receive own"
+      on realtime.messages
+      for select
+      to authenticated
+      using (
+        extension = 'broadcast'
+        and topic = 'adviser:' || (select auth.uid())::text
+      );
+
+    drop policy if exists "private channels: own topic only" on realtime.messages;
+    create policy "private channels: own topic only"
+      on realtime.messages
+      as restrictive
+      for select
+      to authenticated
+      using (
+        topic = 'adviser:' || (select auth.uid())::text
+        or topic = 'attendance-user:' || (select auth.uid())::text
       );
   end if;
 end $$;
