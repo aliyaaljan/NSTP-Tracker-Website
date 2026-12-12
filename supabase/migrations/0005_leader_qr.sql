@@ -1886,7 +1886,7 @@ $function$;
 --     "Course Code" and names the file after it, so class_label() is not used here
 --   • sessions are built from attendance_session_details(), keeping every key the
 --     page reads (id, date, timeIn, timeOut, hours, statusId, status, isFlagged,
---     flagReasons, locations, geofence) and adding voidReason, resolutionNote,
+--     flagReasons) and adding voidReason, resolutionNote,
 --     timeInDetail, timeOutDetail and sites. The three detail keys are passed
 --     through in attendance_session_details' own (snake_case) shape — TS types in
 --     lib/attendance/session-detail.ts. Staff data (device ids, IPs, scanner): this
@@ -1895,8 +1895,10 @@ $function$;
 --     clearer's name) and requests (appeals linked to the session), both straight
 --     from attendance_session_details, for the facilitator's Session details pop-up
 --     (lib/attendance/staff-session.ts). Additive jsonb keys: no drop needed.
---     locations + geofence are legacy (the deployed main's Map.tsx reads them);
---     remove them once main no longer does.
+--   • 2026-12-12 (Concern 1, Step 15): the legacy session keys locations + geofence
+--     (raw event GPS and the assigned site, read only by the removed
+--     components/shared/Map.tsx) are gone; timeInDetail / timeOutDetail / sites
+--     carry the same data. Same return type, so applied live with create or replace.
 -- create or replace cannot change a return type, so adding a column requires a
 -- drop before recreating.
 drop function if exists public.get_my_students(uuid);
@@ -1975,50 +1977,6 @@ begin
                  'status',      d->'status',
                  'isFlagged',   d->'is_flagged',
                  'flagReasons', d->'flag_reasons',
-                 -- Legacy: every event's raw GPS, read by components/shared/Map.tsx.
-                 'locations', (
-                   select coalesce(
-                     jsonb_agg(
-                       jsonb_build_object(
-                         'eventType',     et.code,
-                         'eventSource',   src.code,
-                         'recordedBy',    recorder.full_name,
-                         'recordedAt',    to_char(evt.effective_at at time zone 'Asia/Manila', 'HH12:MI AM'),
-                         'generatedLat',  evt.generated_latitude,
-                         'generatedLong', evt.generated_longitude,
-                         'scanLat',       evt.scan_latitude,
-                         'scanLong',      evt.scan_longitude
-                       )
-                       order by et.code
-                     ),
-                     '[]'::jsonb
-                   )
-                   from attendance_event evt
-                   join attendance_event_type et
-                     on et.attendance_event_type_id = evt.attendance_event_type_id
-                   left join attendance_event_source src
-                     on src.attendance_event_source_id = evt.attendance_event_source_id
-                   left join app_user recorder
-                     on recorder.app_user_id = evt.recorded_by_user_id
-                   where evt.attendance_session_id = a.attendance_session_id
-                 ),
-                 -- Legacy: the student's assigned site, read by components/shared/Map.tsx.
-                 'geofence', (
-                   select coalesce(
-                     jsonb_agg(
-                       jsonb_build_object(
-                         'label', ag.label,
-                         'centerLat', ag.center_latitude,
-                         'centerLong', ag.center_longitude,
-                         'radius', ag.radius_meter
-                       )
-                     ),
-                     '[]'::jsonb
-                   )
-                   from enrollment e2
-                   left join section_geofence ag on ag.section_geofence_id = e2.assigned_geofence_id
-                   where e2.enrollment_id = e.enrollment_id
-                 ),
                  'voidReason',     d->'void_reason',
                  'resolutionNote', d->'resolution_note',
                  'timeInDetail',   d->'time_in',
