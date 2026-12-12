@@ -65,6 +65,12 @@ import DailyTimeRecord from "@/components/shared/attendance/DailyTimeRecord"
 import { FLAG_TONES } from "@/lib/attendance/flag-tones"
 import { DTR_WIDTHS, dtrSize } from "@/lib/attendance/dtr-layout"
 import { manilaHm, manilaToday, manilaTodayKey, manilaYmd } from "@/lib/time/manila"
+import {
+  TIME_ORDER_ERROR,
+  isTimeOrderRpcError,
+  sessionDateRange,
+  timeOrderError,
+} from "@/lib/attendance/session-time-order"
 
 // ── Data ──────────────────────────────────────────────────────────────
 type Status = "Completed" | "In Progress" | "Not Started"
@@ -834,7 +840,10 @@ function MyStudentsContent() {
     start_date: string
     end_date: string
   } | null>(null)
+  const sessionDates = sessionDateRange(editTermRange, today)
   const [editTimeError, setEditTimeError] = useState<string>("")
+  // A failed save. Unlike editTimeError it doesn't disable Save, so it can be retried.
+  const [editSaveError, setEditSaveError] = useState("")
   const [isPending, startTransition] = useTransition()
   const [isApproving, setIsApproving] = useState(false)
   const [isRejecting, setIsRejecting] = useState(false)
@@ -846,6 +855,7 @@ function MyStudentsContent() {
   const [newSessionTimeIn, setNewSessionTimeIn] = useState("")
   const [newSessionTimeOut, setNewSessionTimeOut] = useState("")
   const [newSessionError, setNewSessionError] = useState("")
+  const [addSaveError, setAddSaveError] = useState("")
 
   const [resolutionNote, setResolutionNote] = useState("")
   const [applyDate, setApplyDate] = useState("")
@@ -894,6 +904,13 @@ function MyStudentsContent() {
   }, [selectedRequest])
 
   const applyPlan = deriveApplyPlan(selectedRequest)
+  const applyTimeError =
+    applyPlan.isTimeRequest && !applyPlan.isFlagCase
+      ? timeOrderError(
+          applyPlan.timeInLocked ? applyPlan.timeIn : applyTimeIn,
+          applyTimeOut
+        )
+      : ""
   const isLeaderRoleTransfer = selectedRequest?.appeal_type_name === "Leader Role Transfer"
   const activeFlags = selectedRequest?.session?.flagReasons ?? []
   const activeFlagCount = activeFlags.length
@@ -967,6 +984,16 @@ function MyStudentsContent() {
     }, 600)
     return () => clearTimeout(timeoutId)
   }, [newSessionDate, newSessionTimeIn, newSessionTimeOut, editTermRange])
+
+  // A failed save describes an earlier attempt: drop it once any field changes.
+  // (Opening a modal also sets these fields, which is fine — open clears it anyway.)
+  useEffect(() => {
+    setEditSaveError("")
+  }, [editDate, editTimeIn, editTimeOut, editStatus, voidReason])
+
+  useEffect(() => {
+    setAddSaveError("")
+  }, [newSessionDate, newSessionTimeIn, newSessionTimeOut])
 
   const fetchStatsAndSections = useCallback(
     async (userId: string) => {
@@ -1093,6 +1120,8 @@ function MyStudentsContent() {
     setEditTermRange(null)
     setEditStatus(sess.statusId)
     setVoidReason("")
+    setIsEditing(false)
+    setEditSaveError("")
     const owner = sessionOwner(sess.id)
     if (!owner) return
     const { data, error } = await supabase.rpc("get_section_term_range", {
@@ -1409,7 +1438,7 @@ function MyStudentsContent() {
   }
 
   async function handleSaveSession() {
-    setIsEditing(true)
+    setEditSaveError("")
     const validationError = validateEditTimeEdit(
       editDate,
       editTimeIn,
@@ -1422,6 +1451,7 @@ function MyStudentsContent() {
     const owner = editingSession ? sessionOwner(editingSession.id) : null
     if (validationError || !editingSession || !owner || !userId)
       return
+    setIsEditing(true)
 
     const updatedSession: StudentSession = {
       ...editingSession,
@@ -1457,6 +1487,12 @@ function MyStudentsContent() {
         error.message,
         error.details
       )
+      setEditSaveError(
+        isTimeOrderRpcError(error.message)
+          ? TIME_ORDER_ERROR
+          : "Could not save the session. Please try again."
+      )
+      setIsEditing(false)
       return
     }
 
@@ -1472,7 +1508,7 @@ function MyStudentsContent() {
   }
 
   async function handleAddSession() {
-    setIsAdding(true)
+    setAddSaveError("")
     const validationError = validateEditTimeEdit(
       newSessionDate,
       newSessionTimeIn,
@@ -1481,6 +1517,7 @@ function MyStudentsContent() {
     )
     setNewSessionError(validationError)
     if (validationError || !selectedStudent || !userId) return
+    setIsAdding(true)
 
     const {
       data: { user },
@@ -1499,6 +1536,12 @@ function MyStudentsContent() {
         error.message,
         error.details
       )
+      setAddSaveError(
+        isTimeOrderRpcError(error.message)
+          ? TIME_ORDER_ERROR
+          : "Could not add the session. Please try again."
+      )
+      setIsAdding(false)
       return
     }
 
@@ -1527,9 +1570,8 @@ function MyStudentsContent() {
       }
     }
 
-    if (timeOut <= timeIn) {
-      return "Time out must be later than time in."
-    }
+    const order = timeOrderError(timeIn, timeOut)
+    if (order) return order
 
     return ""
   }
@@ -2958,6 +3000,8 @@ function MyStudentsContent() {
                       setNewSessionTimeIn("")
                       setNewSessionTimeOut("")
                       setNewSessionError("")
+                      setIsAdding(false)
+                      setAddSaveError("")
                       setEditTermRange(null)
                       const { data, error } = await supabase.rpc(
                         "get_section_term_range",
@@ -3285,6 +3329,20 @@ function MyStudentsContent() {
                       </div>
                     </div>
                   )}
+                  {applyTimeError && !isDecisionDisabled && (
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        color: "#991B1B",
+                        background: "#FEE2E2",
+                        borderRadius: 8,
+                        padding: "8px 12px",
+                        marginTop: 8,
+                      }}
+                    >
+                      {applyTimeError}
+                    </div>
+                  )}
                 </div>
               )}
               <div>
@@ -3352,8 +3410,8 @@ function MyStudentsContent() {
                     {isRejecting ? "Rejecting Request..." : "Reject Request"}
                   </button>
                   <button
-                    disabled={isPending || isDecisionDisabled || isApproving || !!leaderValidUntilError || !!keepError}
-                    title={keepError ?? undefined}
+                    disabled={isPending || isDecisionDisabled || isApproving || !!leaderValidUntilError || !!keepError || !!applyTimeError}
+                    title={keepError ?? (applyTimeError || undefined)}
                     onClick={async () => {
                       const requestStudent = students.find((s) => s.enrollment_id === selectedRequest.enrollment_id)
                       if (isLeaderRoleTransfer) {
@@ -3414,7 +3472,7 @@ function MyStudentsContent() {
                       setIsApproving(false)
                     }}
                     className="nstp-modal-btn nstp-modal-btn-primary"
-                    style={{ opacity: isPending || isDecisionDisabled || isApproving  || !!leaderValidUntilError || !!keepError ? 0.6 : 1, flex: 1 }}
+                    style={{ opacity: isPending || isDecisionDisabled || isApproving  || !!leaderValidUntilError || !!keepError || !!applyTimeError ? 0.6 : 1, flex: 1 }}
                   >
                     {isApproving
                       ? applyPlan.isTimeRequest && !applyPlan.isFlagCase
@@ -3447,7 +3505,8 @@ function MyStudentsContent() {
               type="date"
               className="ms-edit-input"
               value={newSessionDate}
-              max={today}
+              min={sessionDates.min}
+              max={sessionDates.max}
               onChange={(e) => setNewSessionDate(e.target.value)}
             />
           </ModalField>
@@ -3469,7 +3528,7 @@ function MyStudentsContent() {
               />
             </ModalField>
           </ModalRow>
-          {newSessionError && (
+          {(newSessionError || addSaveError) && (
             <div
               style={{
                 fontSize: 12.5,
@@ -3479,7 +3538,7 @@ function MyStudentsContent() {
                 padding: "8px 12px",
               }}
             >
-              {newSessionError}
+              {newSessionError || addSaveError}
             </div>
           )}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
@@ -3605,7 +3664,8 @@ function MyStudentsContent() {
           <ModalField label="Date">
             <input
               type="date"
-              max={today}
+              min={sessionDates.min}
+              max={sessionDates.max}
               className="ms-edit-input"
               value={editDate}
               onChange={(e) => setEditDate(e.target.value)}
@@ -3674,7 +3734,7 @@ function MyStudentsContent() {
             </ModalField>
           )}
 
-          {editTimeError && (
+          {(editTimeError || editSaveError) && (
             <div
               style={{
                 fontSize: 12.5,
@@ -3684,7 +3744,7 @@ function MyStudentsContent() {
                 padding: "8px 12px",
               }}
             >
-              {editTimeError}
+              {editTimeError || editSaveError}
             </div>
           )}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>

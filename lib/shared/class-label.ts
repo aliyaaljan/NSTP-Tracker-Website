@@ -27,3 +27,14 @@ export function formatClassLabel({ courseCode, facilitatorName, schoolYear }: Cl
   if (course) return `${course}${yearSuffix}`
   return surname || "Unassigned class"
 }
+
+/**
+ * "Ana Reyes's class" — names a class by its facilitator's full name. Used in
+ * the reassign/merge pop-up, where both classes share course and year (so their
+ * formatClassLabel labels can be identical when surnames match). Falls back to
+ * `fallback` when the name is missing.
+ */
+export function facilitatorClassName(fullName: string | null | undefined, fallback: string): string {
+  const name = (fullName ?? "").trim()
+  return name ? `${name}'s class` : fallback
+}

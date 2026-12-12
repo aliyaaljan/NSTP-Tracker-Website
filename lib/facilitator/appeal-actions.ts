@@ -17,6 +17,7 @@ import {
   parseFlagCodes,
 } from "@/lib/attendance/flag-clear"
 import { fetchFlagClearances } from "@/lib/attendance/session-detail"
+import { TIME_ORDER_ERROR, isTimeOrderRpcError } from "@/lib/attendance/session-time-order"
 import { notifyStudentOnAppealResolved } from "@/lib/email/notifications"
 import { notifyStudentOnResolutionPush } from "../push/notifications"
 
@@ -443,6 +444,7 @@ export async function approveRequestWithCorrection(
       data: { appealId, attendanceSessionId: linkedSessionId },
     }
   } catch (err: any) {
+    if (isTimeOrderRpcError(err?.message)) return { ok: false, error: TIME_ORDER_ERROR }
     return { ok: false, error: err.message }
   }
 }

@@ -39,6 +39,8 @@ export interface ReassignSourceClass {
   sectionId: string
   termId: string
   classLabel: string
+  /** Current facilitator's full name ("" if missing). Tells the two classes apart in a merge. */
+  facilitatorName: string
   courseCode: string
   schoolYear: string | null
   activeStudentCount: number
@@ -213,16 +215,14 @@ export async function getClassReassignmentData(
         .eq("section_id", s.section_id),
     ])
     const schoolYear = (s.term as { school_year?: string } | null)?.school_year ?? null
+    const facilitatorName = (s.adviser as { full_name?: string } | null)?.full_name ?? ""
     classes.push({
       sectionId: s.section_id,
       termId: s.term_id,
       courseCode: s.course_code,
       schoolYear,
-      classLabel: formatClassLabel({
-        courseCode: s.course_code,
-        facilitatorName: (s.adviser as { full_name?: string } | null)?.full_name,
-        schoolYear,
-      }),
+      facilitatorName,
+      classLabel: formatClassLabel({ courseCode: s.course_code, facilitatorName, schoolYear }),
       activeStudentCount: activeRes.count ?? 0,
       totalEnrollmentCount: totalRes.count ?? 0,
       candidates: buildCandidatesForClass(

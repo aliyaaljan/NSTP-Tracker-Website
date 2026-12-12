@@ -140,9 +140,10 @@ create table section (
   course_code         text not null,
   section_status_id   uuid not null references section_status(section_status_id),
   required_hour_total integer default 60,
-  daily_cutoff_time   time default '23:59',  -- auto-void cutoff (Asia/Manila local)
+  daily_cutoff_time   time not null default '23:59',  -- auto-void cutoff (Asia/Manila local), 00:00–23:59
   created_at          timestamptz not null default now(),
   updated_at          timestamptz not null default now(),
+  constraint section_daily_cutoff_before_midnight check (daily_cutoff_time < '24:00'),
   constraint uq_section_adviser_term unique (adviser_user_id, term_id)
 );
 create table section_geofence (
@@ -211,7 +212,16 @@ create table attendance_session (
   created_at                   timestamptz not null default now(),
   updated_at                   timestamptz not null default now(),
   constraint attendance_session_flag_consistency
-    check (is_flagged = (jsonb_array_length(flag_reasons) > 0))
+    check (is_flagged = (jsonb_array_length(flag_reasons) > 0)),
+  -- A session ends after it starts, on the same Manila day (Concern 2, Decision 5:
+  -- sessions never span two days). Live: same_manila_day was added NOT VALID on
+  -- 2026-12-12 so one legacy overnight test session stays; it still applies to every
+  -- new insert/update.
+  constraint attendance_session_end_after_start
+    check (ended_at is null or ended_at >= started_at),
+  constraint attendance_session_same_manila_day
+    check (ended_at is null
+           or (ended_at at time zone 'Asia/Manila')::date = (started_at at time zone 'Asia/Manila')::date)
 );
 
 -- APPEND-ONLY: never UPDATE/DELETE rows; corrections are new inserts with corrects_event_id set

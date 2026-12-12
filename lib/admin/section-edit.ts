@@ -20,6 +20,7 @@ import type {
   SectionListRow,
   SectionStatusCode,
 } from "@/lib/admin/section-list"
+import { isValidCutoff } from "@/lib/shared/cutoff-time"
 
 /**
  * Allowed NSTP course options for section create/edit. `ensureFacilitatorClass`
@@ -106,7 +107,7 @@ export function collectSectionFieldErrors(
   if (payload.requiredHourTotal < 1 || payload.requiredHourTotal > 999) {
     errors.requiredHourTotal = "Required hours must be between 1 and 999."
   }
-  if (!/^\d{2}:\d{2}$/.test(payload.dailyCutoffTime)) {
+  if (!isValidCutoff(payload.dailyCutoffTime)) {
     errors.dailyCutoffTime = "Please enter a valid daily cutoff time."
   }
   return errors

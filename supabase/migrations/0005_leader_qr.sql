@@ -2145,6 +2145,12 @@ begin
     raise exception 'invalid attendance session status';
   end if;
 
+  -- Same rule as the Add/Edit Session form. Both times sit on p_session_date, so
+  -- the session can't cross midnight either (attendance_session_same_manila_day).
+  if p_time_out <= p_time_in then
+    raise exception 'time out must be after time in';
+  end if;
+
   update attendance_session
   set
     started_at = (p_session_date + p_time_in) at time zone 'Asia/Manila',
@@ -2292,6 +2298,12 @@ begin
       and (s.adviser_user_id = auth.uid() or public.app_is_admin())
   ) then
     raise exception 'not authorized to add a session for this enrollment';
+  end if;
+
+  -- Same rule as the Add/Edit Session form. Both times sit on p_session_date, so
+  -- the session can't cross midnight either (attendance_session_same_manila_day).
+  if p_time_out <= p_time_in then
+    raise exception 'time out must be after time in';
   end if;
 
   select atts.attendance_session_status_id into v_status_id
