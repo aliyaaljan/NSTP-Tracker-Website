@@ -63,6 +63,7 @@ export default function DailyTimeRecord({
   onOpenDetails,
   actions,
   notice,
+  initialFlaggedOnly = false,
 }: {
   /** Oldest first, as get_my_students and attendance_session_details return them. */
   sessions: StaffSession[]
@@ -71,9 +72,12 @@ export default function DailyTimeRecord({
   actions?: ReactNode
   /** Shown instead of the table, e.g. while loading. */
   notice?: ReactNode
+  /** Start on "Flagged only" (admin Flagged Sessions → a flagged row). */
+  initialFlaggedOnly?: boolean
 }) {
-  // Callers key this by student, so each student starts with every session shown.
-  const [flaggedOnly, setFlaggedOnly] = useState(false)
+  // Callers key this by student, so each student starts with every session
+  // shown (or flagged only, when asked).
+  const [flaggedOnly, setFlaggedOnly] = useState(initialFlaggedOnly)
   const flaggedCount = sessions.filter((s) => s.isFlagged).length
   // Off once no flag is left (e.g. the last one was just cleared), since the
   // toggle hides then.

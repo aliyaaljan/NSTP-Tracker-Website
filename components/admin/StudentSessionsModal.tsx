@@ -6,6 +6,8 @@
 // Decision 8) or request links (the admin Requests page has no deep link). It
 // takes the student pop-up's place; closing it brings that pop-up back
 // (StudentListClient). Mount it keyed by enrollment, so each student starts fresh.
+// Also opened from Flagged Sessions (Step 14) with a session's details already
+// on top, and for a flagged row with the record on "Flagged only".
 
 import { useEffect, useState } from "react"
 import { NstpModal } from "@/components/shared/Modal"
@@ -36,18 +38,27 @@ function useIsPhone(): boolean {
   return phone
 }
 
+/** Who the pop-up is about: a Student List row, or a Flagged Sessions row. */
+export type SessionsStudent = Pick<StudentListRow, "enrollmentId" | "fullName" | "classLabel" | "avatarUrl">
+
 export default function StudentSessionsModal({
   student,
   initials,
+  initialSessionId = null,
+  initialFlaggedOnly = false,
   onClose,
 }: {
-  student: StudentListRow
+  student: SessionsStudent
   initials?: string
+  /** Opens this session's details on top as soon as the sessions load. */
+  initialSessionId?: string | null
+  /** Starts the record on "Flagged only". */
+  initialFlaggedOnly?: boolean
   onClose: () => void
 }) {
   const [load, setLoad] = useState<Load>({ state: "loading" })
   const [attempt, setAttempt] = useState(0) // "Try again" bumps it
-  const [detailsId, setDetailsId] = useState<string | null>(null)
+  const [detailsId, setDetailsId] = useState<string | null>(initialSessionId)
   const isPhone = useIsPhone()
 
   useEffect(() => {
@@ -101,7 +112,12 @@ export default function StudentSessionsModal({
         avatarUrl={student.avatarUrl}
         width={width}
       >
-        <DailyTimeRecord sessions={sessions} onOpenDetails={setDetailsId} notice={notice} />
+        <DailyTimeRecord
+          sessions={sessions}
+          onOpenDetails={setDetailsId}
+          notice={notice}
+          initialFlaggedOnly={initialFlaggedOnly}
+        />
       </NstpModal>
 
       {/* Last, so it stacks above the Daily Time Record. Read-only: no

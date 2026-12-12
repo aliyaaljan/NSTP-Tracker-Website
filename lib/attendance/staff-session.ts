@@ -46,13 +46,13 @@ export type StaffSession = {
   requests?: SessionRequest[]
 }
 
-/** "Dec 01, 2026": get_my_students' to_char(started_at, 'Mon DD, YYYY') in Manila. */
-function dtrDate(iso: string | null): string {
+/** "Dec 01, 2026": get_my_students' to_char(started_at, 'Mon DD, YYYY') in Manila. Also the admin Flagged Sessions rows. */
+export function dtrDate(iso: string | null): string {
   return manilaDate(iso, "en-US", { month: "short", day: "2-digit", year: "numeric" })
 }
 
-/** "01:53 AM": get_my_students' to_char(…, 'HH12:MI AM') in Manila; null when missing. */
-function dtrTime(iso: string | null): string | null {
+/** "01:53 AM": get_my_students' to_char(…, 'HH12:MI AM') in Manila; null when missing. Also the admin Flagged Sessions rows. */
+export function dtrTime(iso: string | null): string | null {
   return iso ? manilaTime(iso, "en-US", { hour: "2-digit", minute: "2-digit", hour12: true }) : null
 }
 
