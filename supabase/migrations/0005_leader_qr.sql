@@ -228,6 +228,91 @@ revoke execute on function public.offsite_flag_reason(text, jsonb, text) from pu
 revoke execute on function public.offsite_flag_reason(text, jsonb, text) from anon;
 revoke execute on function public.offsite_flag_reason(text, jsonb, text) from authenticated;
 
+-- section_cutoff_at — the instant a class's daily cutoff falls on the Manila day
+-- of p_at (Business Rule #1; CLAUDE.md "Dates and times are Manila time").
+-- A session that started on that Manila day must be timed out before this instant.
+-- NULL when either argument is NULL. Shared by void_overdue_sessions and, later,
+-- the attendance RPCs and the facilitator's cutoff preview (Concern 2).
+create or replace function public.section_cutoff_at(p_at timestamptz, p_cutoff time)
+returns timestamptz
+language sql immutable
+set search_path = public, pg_temp as $$
+  select ((p_at at time zone 'Asia/Manila')::date + p_cutoff) at time zone 'Asia/Manila';
+$$;
+
+revoke execute on function public.section_cutoff_at(timestamptz, time) from public;
+revoke execute on function public.section_cutoff_at(timestamptz, time) from anon;
+revoke execute on function public.section_cutoff_at(timestamptz, time) from authenticated;
+
+-- void_overdue_sessions — void every session still 'open' after its class's daily
+-- cutoff (Business Rule #1): status 'voided', ended_at left null (0 hours), a
+-- reason naming the cutoff time, and one append-only 'void'/'system_auto' event.
+-- p_enrollment_id → only that enrollment's sessions; null → every class.
+-- Returns how many sessions it voided. Called by automatic_cut_off_sessions()
+-- (cron) and, from Concern 2 Step 4 on, by the attendance RPCs and server actions.
+-- Concurrency: the UPDATE re-checks status = open, so when two callers race for
+-- the same session the second skips it after the row lock and writes no
+-- duplicate void event.
+create or replace function public.void_overdue_sessions(p_enrollment_id uuid default null)
+returns integer
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_voided_status_id uuid;
+  v_open_status_id   uuid;
+  v_source_id        uuid;
+  v_type_id          uuid;
+  v_count            integer;
+begin
+  select attendance_session_status_id into v_voided_status_id from attendance_session_status where code = 'voided' limit 1;
+  select attendance_session_status_id into v_open_status_id   from attendance_session_status where code = 'open'   limit 1;
+  select attendance_event_source_id   into v_source_id        from attendance_event_source   where code = 'system_auto' limit 1;
+  select attendance_event_type_id     into v_type_id          from attendance_event_type     where code = 'void' limit 1;
+
+  if v_voided_status_id is null or v_open_status_id is null then
+    raise exception 'void_overdue_sessions: required session status codes (voided/open) missing';
+  end if;
+
+  with due as (
+    select att.attendance_session_id, s.daily_cutoff_time
+    from   attendance_session att
+    join   enrollment e on e.enrollment_id = att.enrollment_id
+    join   section     s on s.section_id   = e.section_id
+    where  att.attendance_session_status_id = v_open_status_id
+      and  (p_enrollment_id is null or att.enrollment_id = p_enrollment_id)
+      and  now() > public.section_cutoff_at(att.started_at, s.daily_cutoff_time)
+  ),
+  voided as (
+    update attendance_session att
+    set    attendance_session_status_id = v_voided_status_id,
+           void_reason = 'Auto-voided: not timed out before the '
+                         || to_char(date '2000-01-01' + due.daily_cutoff_time, 'FMHH12:MI AM')
+                         || ' daily cutoff.'
+    from   due
+    where  att.attendance_session_id = due.attendance_session_id
+      and  att.attendance_session_status_id = v_open_status_id  -- re-checked after a lock wait (race guard)
+    returning att.attendance_session_id, att.enrollment_id
+  ),
+  logged as (
+    insert into attendance_event (
+      enrollment_id, attendance_session_id, attendance_event_type_id,
+      attendance_event_source_id, effective_at
+    )
+    select v.enrollment_id, v.attendance_session_id, v_type_id, v_source_id, now()
+    from   voided v
+    where  v_type_id is not null and v_source_id is not null
+  )
+  select count(*) into v_count from voided;
+
+  return v_count;
+end;
+$function$;
+
+revoke execute on function public.void_overdue_sessions(uuid) from public;
+revoke execute on function public.void_overdue_sessions(uuid) from anon;
+revoke execute on function public.void_overdue_sessions(uuid) from authenticated;
+
 -- ============================================================
 -- attendance_flag_clearance — history of cleared session flags
 -- (Concern 1, Step 8a). Clearing flags removes them from
@@ -2247,54 +2332,17 @@ begin
 end;
 $function$;
 
--- automatic_cut_off_sessions — daily job: void sessions still 'open' past the
--- section's daily cutoff (Business Rule #1). Voided = did not complete, does not
--- count; ended_at is left null. Writes an append-only 'void'/'system_auto' event.
--- (Rewritten: the previous live version referenced non-existent time_in/time_out
---  columns, wrote to the generated duration_minute, and used undefined variables.)
+-- automatic_cut_off_sessions — the pg_cron job's entry point (job
+-- 'automatic-cut-off-sessions', scheduled below). The void itself lives in
+-- void_overdue_sessions() (top of this file), which the attendance RPCs also call.
+-- Keeps `returns void` so the cron command and signature never change.
 create or replace function public.automatic_cut_off_sessions()
 returns void
 language plpgsql security definer
 set search_path = public, pg_temp
 as $function$
-declare
-  v_voided_status_id uuid;
-  v_open_status_id   uuid;
-  v_source_id        uuid;
-  v_type_id          uuid;
 begin
-  select attendance_session_status_id into v_voided_status_id from attendance_session_status where code = 'voided' limit 1;
-  select attendance_session_status_id into v_open_status_id   from attendance_session_status where code = 'open'   limit 1;
-  select attendance_event_source_id   into v_source_id        from attendance_event_source   where code = 'system_auto' limit 1;
-  select attendance_event_type_id     into v_type_id          from attendance_event_type     where code = 'void' limit 1;
-
-  if v_voided_status_id is null or v_open_status_id is null then
-    raise exception 'automatic_cut_off_sessions: required session status codes (voided/open) missing';
-  end if;
-
-  with due as (
-    select att.attendance_session_id, att.enrollment_id
-    from   attendance_session att
-    join   enrollment e on e.enrollment_id = att.enrollment_id
-    join   section     s on s.section_id   = e.section_id
-    where  att.attendance_session_status_id = v_open_status_id
-      and  now() > ((att.started_at at time zone 'Asia/Manila')::date + s.daily_cutoff_time) at time zone 'Asia/Manila'
-  ),
-  voided as (
-    update attendance_session att
-    set    attendance_session_status_id = v_voided_status_id,
-           void_reason = 'Auto-voided: not timed out before the section daily cutoff.'
-    from   due
-    where  att.attendance_session_id = due.attendance_session_id
-    returning att.attendance_session_id, att.enrollment_id
-  )
-  insert into attendance_event (
-    enrollment_id, attendance_session_id, attendance_event_type_id,
-    attendance_event_source_id, effective_at
-  )
-  select v.enrollment_id, v.attendance_session_id, v_type_id, v_source_id, now()
-  from   voided v
-  where  v_type_id is not null and v_source_id is not null;
+  perform public.void_overdue_sessions();
 end;
 $function$;
 
