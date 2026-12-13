@@ -87,7 +87,7 @@ export async function submitForm(
 ): Promise<ActionResult<FormSubmission>> {
   try {
     const { supabase, user } = await requireAuth()
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     const { data: enrollment } = await service
       .from("enrollment")
@@ -215,7 +215,7 @@ export async function unsubmitForm(
 ): Promise<ActionResult<void>> {
   try {
     const { supabase, user } = await requireAuth()
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     // Get the submission to verify ownership and get storage path
     const { data: submission, error: fetchError } = await service
@@ -566,7 +566,7 @@ export async function reviewSubmission(
 ): Promise<ActionResult<FormSubmission>> {
   try {
     const { supabase, user } = await requireAuth()
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     // Load submission + enrollment for authz
     const { data: sub } = await service
@@ -776,7 +776,7 @@ export async function saveDriveSubmission(
 ): Promise<ActionResult<FormSubmission>> {
   try {
     const { supabase, user } = await requireAuth()
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     const { data: enrollment } = await service
       .from("enrollment")

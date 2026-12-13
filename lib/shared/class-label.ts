@@ -18,14 +18,53 @@ export interface ClassLabelParts {
   schoolYear?: string | null | undefined
 }
 
-export function formatClassLabel({ courseCode, facilitatorName, schoolYear }: ClassLabelParts): string {
-  const course = (courseCode ?? "").trim()
-  const surname = extractSurname(facilitatorName ?? "")
-  const year = (schoolYear ?? "").trim()
+function buildClassLabel(course: string, name: string, year: string): string {
   const yearSuffix = year ? ` · A.Y. ${year}` : ""
-  if (course && surname) return `${course} — ${surname}${yearSuffix}`
+  if (course && name) return `${course} — ${name}${yearSuffix}`
   if (course) return `${course}${yearSuffix}`
-  return surname || "Unassigned class"
+  return name || "Unassigned class"
+}
+
+export function formatClassLabel({ courseCode, facilitatorName, schoolYear }: ClassLabelParts): string {
+  return buildClassLabel(
+    (courseCode ?? "").trim(),
+    extractSurname(facilitatorName ?? ""),
+    (schoolYear ?? "").trim()
+  )
+}
+
+/**
+ * Admin class pickers and filters: formatClassLabel, except that classes whose labels
+ * would be identical (facilitators sharing a surname) show the facilitator's full name.
+ * Labels still identical after that (same full name) get " (1)", " (2)"… in list order,
+ * so every option can be told apart. Returns new objects; order is kept.
+ */
+export function withDistinctClassLabels<T extends { label: string }>(
+  items: T[],
+  parts: (item: T) => ClassLabelParts
+): T[] {
+  const count = (labels: string[]) => {
+    const m = new Map<string, number>()
+    labels.forEach((l) => m.set(l, (m.get(l) ?? 0) + 1))
+    return m
+  }
+  const base = count(items.map((i) => i.label))
+  const widened = items.map((item) => {
+    if ((base.get(item.label) ?? 0) < 2) return item.label
+    const p = parts(item)
+    return buildClassLabel((p.courseCode ?? "").trim(), (p.facilitatorName ?? "").trim(), (p.schoolYear ?? "").trim())
+  })
+  const still = count(widened)
+  const seen = new Map<string, number>()
+  return items.map((item, i) => {
+    let label = widened[i]
+    if ((still.get(label) ?? 0) > 1) {
+      const n = (seen.get(label) ?? 0) + 1
+      seen.set(label, n)
+      label = `${label} (${n})`
+    }
+    return label === item.label ? item : { ...item, label }
+  })
 }
 
 /**

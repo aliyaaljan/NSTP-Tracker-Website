@@ -26,6 +26,7 @@ import {
 } from "@/lib/admin/student-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
 import { provisionUser, syncUserEmail, findAppUserByEmail } from "@/lib/admin/user-provision"
 import { getFacilitatorPool } from "@/lib/admin/facilitator-pool"
 import {
@@ -66,7 +67,7 @@ import {
 } from "@/lib/admin/import/facilitator-match"
 import { normalizeKey } from "@/lib/admin/import/normalize"
 import { ensureFacilitatorClass } from "@/lib/admin/class-provision"
-import { formatClassLabel } from "@/lib/shared/class-label"
+import { formatClassLabel, withDistinctClassLabels } from "@/lib/shared/class-label"
 
 /** Academic year-level order for the Classification dropdown. */
 const CLASSIFICATION_CODE_ORDER = ["freshman", "sophomore", "junior", "senior"]
@@ -152,7 +153,7 @@ export async function getStudentListData(
       ?.map(mapEnrollmentToStudentListRow)
       .filter((row): row is NonNullable<typeof row> => row !== null) ?? []
 
-  const sections: StudentListSectionOption[] = ((sectionsRes.data ?? []) as unknown as {
+  const sections: StudentListSectionOption[] = withDistinctClassLabels(((sectionsRes.data ?? []) as unknown as {
     section_id: string
     course_code: string
     adviser_user_id: string | null
@@ -170,8 +171,13 @@ export async function getStudentListData(
       adviserUserId: section.adviser_user_id,
       adviserName: section.app_user?.full_name ?? "Unassigned",
       schoolYear: section.term?.school_year ?? null,
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+    })),
+    (s) => ({
+      courseCode: s.courseCode,
+      facilitatorName: s.adviserUserId ? s.adviserName : null,
+      schoolYear: s.schoolYear,
+    })
+  ).sort((a, b) => a.label.localeCompare(b.label))
 
   for (const [label, res] of [
     ["program", programsRes],
@@ -267,7 +273,7 @@ export async function createStudent(
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const activeStatusId = await lookupId("enrollment_status", "active")
 
@@ -330,7 +336,7 @@ export async function updateStudent(
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: current, error: currentError } = await service
     .from("app_user")
@@ -446,7 +452,7 @@ export async function deleteStudent(
     return { ok: false, error: "Enrollment ID is required." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const droppedStatusId = await lookupId("enrollment_status", "dropped")
 
   const { error } = await service
@@ -488,7 +494,7 @@ export async function hardDeleteStudent(
   if (role !== "admin") return { ok: false, error: "Unauthorized" }
   if (!enrollmentId) return { ok: false, error: "Enrollment ID is required." }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   // Re-run the full check server-side — never trust the modal's earlier fetch.
   const { impact, willDeleteAccount, studentUserId } = await getStudentDeleteImpact(
@@ -1022,7 +1028,7 @@ export async function commitStudentImportChunk(input: {
     return { ok: false, error: `Send at most ${IMPORT_CHUNK_SIZE} rows per request.` }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const termId = await getActiveTermId(service)
   if (!termId) return { ok: false, error: "No active term configured." }
 
@@ -1488,7 +1494,7 @@ export async function enrollExistingStudent(payload: {
   if (!payload.studentUserId.trim()) return { ok: false, error: "Student is required." }
   if (!payload.sectionId.trim()) return { ok: false, error: "Class is required." }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: target } = await service
     .from("app_user")

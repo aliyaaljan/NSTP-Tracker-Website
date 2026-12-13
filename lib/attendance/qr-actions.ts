@@ -146,10 +146,10 @@ export async function generateQrToken(
   | { ok: false; error: string; code?: "past_cutoff" }
 > {
   const supabase = await createSupabaseServerClient()
-  const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+  const service = createSupabaseServiceClient(user.id)
 
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
   if (!enrollment) return { ok: false, error: "No active enrollment found" }
@@ -250,10 +250,10 @@ export async function recordScan(
   | { ok: false; error: string; code: ScanErrorCode }
 > {
   const supabase = await createSupabaseServerClient()
-  const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated", code: "not_authenticated" }
+  const service = createSupabaseServiceClient(user.id)
 
   if (!isValidGeo(scannerGeo)) {
     return { ok: false, error: LOCATION_REQUIRED.scan, code: "location_required" }
@@ -373,6 +373,7 @@ export async function getMyOpenSession(): Promise<
   | { ok: false; error: string }
 > {
   const supabase = await createSupabaseServerClient()
+  // no actor: its void_overdue_sessions call is the system's cutoff auto-void (System in the Audit Log)
   const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
@@ -507,10 +508,10 @@ export async function recordStudentTimeOut(
   studentGeo: GeoInput | null
 ): Promise<SelfOk | SelfActionError | TimeOutVoided> {
   const supabase = await createSupabaseServerClient()
-  const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+  const service = createSupabaseServiceClient(user.id)
 
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
   if (!enrollment) return { ok: false, error: "No active enrollment found" }
@@ -545,10 +546,10 @@ export async function recordLeaderTimeIn(
   leaderGeo: GeoInput | null
 ): Promise<SelfOk | SelfActionError> {
   const supabase = await createSupabaseServerClient()
-  const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+  const service = createSupabaseServiceClient(user.id)
 
   const leaderEnrollment = await getActiveLeaderEnrollment(supabase, user.id)
   if (!leaderEnrollment) return { ok: false, error: "No active leader enrollment found" }
@@ -587,10 +588,10 @@ export async function recordLeaderTimeOut(
   leaderGeo: GeoInput | null
 ): Promise<SelfOk | SelfActionError | TimeOutVoided> {
   const supabase = await createSupabaseServerClient()
-  const service = createSupabaseServiceClient()
 
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Not authenticated" }
+  const service = createSupabaseServiceClient(user.id)
 
   const leaderEnrollment = await getActiveLeaderEnrollment(supabase, user.id)
   if (!leaderEnrollment) return { ok: false, error: "No active leader enrollment found" }

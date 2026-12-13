@@ -38,7 +38,6 @@ type RequestAttachment = {
   file_size_byte: number
 }
 
-type ServerClient = Awaited<ReturnType<typeof createSupabaseServerClient>>
 
 /** Removes uploaded files no request points to (a failed submit or edit). Own folder only. */
 async function removeUnattachedFiles(userId: string, paths: string[]): Promise<void> {
@@ -62,11 +61,12 @@ async function removeUnattachedFiles(userId: string, paths: string[]): Promise<v
  * The flag codes to store on a request (Step 11b). null unless it explains a
  * flagged session (a linked session, no new times). An explanation must name at
  * least one flag still on the session, and none already in another request
- * waiting for review (`excludeAppealId` is the request being edited). Read with
- * the student's own client, so RLS limits it to their sessions and requests.
+ * waiting for review (`excludeAppealId` is the request being edited). flag_reasons
+ * is a staff-only column for signed-in users (0002_rls.sql column lockdown), so this
+ * reads with the service role and checks that the session is the caller's (`userId`).
  */
 async function flagCodesToStore(
-  supabase: ServerClient,
+  userId: string,
   enrollmentId: string,
   structured: StructuredCorrection,
   excludeAppealId: string | null
@@ -76,9 +76,9 @@ async function flagCodesToStore(
     return { ok: true, flagCodes: null }
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await createSupabaseServiceClient()
     .from("attendance_session")
-    .select(`enrollment_id, flag_reasons, ${EXPLAIN_APPEAL_SELECT}`)
+    .select(`enrollment_id, flag_reasons, enrollment:enrollment_id!inner ( student_user_id ), ${EXPLAIN_APPEAL_SELECT}`)
     .eq("attendance_session_id", sessionId)
     .maybeSingle()
   if (error) throw error
@@ -86,9 +86,10 @@ async function flagCodesToStore(
   const session = data as unknown as {
     enrollment_id: string
     flag_reasons: FlagReason[] | null
+    enrollment: { student_user_id: string } | null
     appeal: EmbeddedExplainAppeal[] | null
   } | null
-  if (!session || session.enrollment_id !== enrollmentId) {
+  if (!session || session.enrollment_id !== enrollmentId || session.enrollment?.student_user_id !== userId) {
     return { ok: false, error: "That session couldn't be found. Reload and try again." }
   }
 
@@ -196,7 +197,7 @@ export async function submitStudentRequest(
       }
     }
 
-    const flags = await flagCodesToStore(supabase, enrollmentId, structured, null)
+    const flags = await flagCodesToStore(user.id, enrollmentId, structured, null)
     if (!flags.ok) {
       await removeUnattachedFiles(user.id, uploaded)
       return { ok: false, error: flags.error }
@@ -240,7 +241,7 @@ export async function submitStudentRequest(
 
       if (attachmentError) {
         // service role: students have no DELETE policy on appeal
-        await createSupabaseServiceClient().from("appeal").delete().eq("appeal_id", data.appeal_id)
+        await createSupabaseServiceClient(user.id).from("appeal").delete().eq("appeal_id", data.appeal_id)
         throw attachmentError
       }
     }
@@ -277,13 +278,13 @@ export async function updateStudentRequest(
   let userId: string | null = null
   try {
     const supabase = await createSupabaseServerClient()
-    const service = createSupabaseServiceClient()
 
     const {
       data: { user },
     } = await supabase.auth.getUser()
     if (!user) return { ok: false, error: "Not authenticated" }
     userId = user.id
+    const service = createSupabaseServiceClient(user.id)
     if (uploaded.some((p) => !isOwnAttachmentPath(user.id, p))) {
       return { ok: false, error: BAD_ATTACHMENT }
     }
@@ -319,7 +320,7 @@ export async function updateStudentRequest(
     }
     if (structured) {
       const flags = await flagCodesToStore(
-        supabase,
+        user.id,
         existingAppeal.enrollment_id,
         structured,
         appealId
@@ -414,7 +415,7 @@ export async function cancelStudentRequest(
     } = await supabase.auth.getUser()
     if (!user) return { ok: false, error: "Not authenticated" }
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     // Get exact status IDs
     const pendingStatusId = await lookupId("appeal_status", "pending")

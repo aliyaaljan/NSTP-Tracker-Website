@@ -32,7 +32,7 @@ export async function clearSessionFlags(
     } = await supabase.auth.getUser()
     if (!user) return { ok: false, error: "Not authenticated" }
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
     const { data: session, error: readError } = await service
       .from("attendance_session")
       .select("attendance_session_id, enrollment:enrollment_id (section:section_id (adviser_user_id))")

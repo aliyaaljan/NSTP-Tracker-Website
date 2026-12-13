@@ -19,7 +19,7 @@ import {
   mapAuditLogDbRow,
   formatAuditLogTimestamp,
 } from "@/lib/admin/audit-log"
-import { formatClassLabel, extractNstpType } from "@/lib/shared/class-label"
+import { formatClassLabel, extractNstpType, withDistinctClassLabels } from "@/lib/shared/class-label"
 import { progressStatusFromPct } from "@/lib/admin/student-progress"
 import { SEMESTER_LABELS, type TermSemesterCode } from "@/lib/admin/settings"
 import { getFacilitatorPool } from "@/lib/admin/facilitator-pool"
@@ -692,7 +692,7 @@ export default async function AdminDashboardPage({
     adviserName: string
     schoolYear: string | null
     semester: string | null
-  }[] = (
+  }[] = withDistinctClassLabels((
     (sectionsFilterRes.data ?? []) as unknown as {
       section_id: string
       course_code: string
@@ -713,8 +713,13 @@ export default async function AdminDashboardPage({
       adviserName: s.app_user?.full_name ?? "Unassigned",
       schoolYear: s.term?.school_year ?? null,
       semester: s.term?.semester ?? null,
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+    })),
+    (s) => ({
+      courseCode: s.courseCode,
+      facilitatorName: s.adviserUserId ? s.adviserName : null,
+      schoolYear: s.schoolYear,
+    })
+  ).sort((a, b) => a.label.localeCompare(b.label))
 
   const availableSections = sectionFilterOptions
   const selectedSectionLabel =

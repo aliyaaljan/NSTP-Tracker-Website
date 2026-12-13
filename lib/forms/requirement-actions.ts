@@ -79,7 +79,7 @@ export async function createGlobalRequirement(
     const { supabase, user } = await requireAuth()
     await requireAdmin(supabase)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     let templateFields: Record<string, unknown> = {}
     if (templateFile) {
@@ -141,10 +141,10 @@ export async function updateGlobalRequirement(
   newTemplate?: { buffer: Buffer; fileName: string }
 ): Promise<ActionResult<FormRequirement>> {
   try {
-    const { supabase } = await requireAuth()
+    const { supabase, user } = await requireAuth()
     await requireAdmin(supabase)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     const { data: existing } = await service
       .from("form_requirement")
@@ -219,7 +219,7 @@ export async function createSectionRequirement(
     const { supabase, user } = await requireAuth()
     await requireAdvisesSection(supabase, sectionId)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     let templateFields: Record<string, unknown> = {}
     if (templateFile) {
@@ -282,10 +282,10 @@ export async function updateSectionRequirement(
   newTemplate?: { buffer: Buffer; fileName: string }
 ): Promise<ActionResult<FormRequirement>> {
   try {
-    const { supabase } = await requireAuth()
+    const { supabase, user } = await requireAuth()
     await requireAdvisesSection(supabase, sectionId)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     const { data: existing } = await service
       .from("form_requirement")
@@ -357,7 +357,7 @@ export async function excludeGlobalRequirement(
     const { supabase, user } = await requireAuth()
     await requireAdvisesSection(supabase, sectionId)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     // Verify it is actually a global requirement
     const { data: req } = await service
@@ -395,10 +395,10 @@ export async function includeGlobalRequirement(
   requirementId: string
 ): Promise<ActionResult> {
   try {
-    const { supabase } = await requireAuth()
+    const { supabase, user } = await requireAuth()
     await requireAdvisesSection(supabase, sectionId)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     const { error } = await service
       .from("form_requirement_exclusion")
@@ -592,7 +592,7 @@ export async function deleteSectionRequirement(
     const { supabase, user } = await requireAuth()
     await requireAdvisesSection(supabase, sectionId)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(user.id)
 
     const { data: existing } = await service
       .from("form_requirement")

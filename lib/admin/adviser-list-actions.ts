@@ -27,6 +27,7 @@ import {
 } from "@/lib/admin/adviser-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
 import {
   deactivateUser,
   findAppUserByEmail,
@@ -50,7 +51,7 @@ import {
   isForeignKeyViolation,
   type DeleteImpact,
 } from "@/lib/admin/dependent-checks"
-import { formatClassLabel } from "@/lib/shared/class-label"
+import { formatClassLabel, withDistinctClassLabels } from "@/lib/shared/class-label"
 import { mapRows, parseImportFile } from "@/lib/admin/import/parse"
 import {
   getAdviserImportLookups,
@@ -193,7 +194,7 @@ export async function getAdviserListData(
     .map((row) => ({ ...row, isAdmin: adminIdSet.has(row.adviserUserId) }))
     .sort((a, b) => a.fullName.localeCompare(b.fullName))
 
-  const sections: AdviserListSectionOption[] = (
+  const sections: AdviserListSectionOption[] = withDistinctClassLabels((
     sectionsRes.data as unknown as {
       section_id: string
       course_code: string
@@ -214,8 +215,13 @@ export async function getAdviserListData(
       adviserUserId: section.adviser_user_id ?? "",
       adviserName: section.app_user?.full_name ?? "Unassigned",
       schoolYear: section.term?.school_year ?? null,
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+    })),
+    (s) => ({
+      courseCode: s.courseCode,
+      facilitatorName: s.adviserUserId ? s.adviserName : null,
+      schoolYear: s.schoolYear,
+    })
+  ).sort((a, b) => a.label.localeCompare(b.label))
 
   const lookups: AdviserProfileLookups = {
     colleges: ((collegesRes.data ?? []) as { college_id: string; code: string; name: string }[]).map(
@@ -297,7 +303,7 @@ export async function createAdviser(
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const result = await provisionUser(service, {
     email: payload.email,
     fullName: payload.fullName,
@@ -360,7 +366,7 @@ export async function updateAdviser(
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: current, error: currentError } = await service
     .from("app_user")
@@ -473,7 +479,7 @@ export async function deleteAdviser(
     return { ok: false, error: "Adviser ID is required." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: target } = await service
     .from("app_user")
@@ -526,7 +532,7 @@ export async function reassignClassAction(input: {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: "Unauthorized" }
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   return reassignClass(service, { ...input, actorUserId: user.id })
 }
 
@@ -553,7 +559,7 @@ export async function hardDeleteAdviser(
   if (role !== "admin") return { ok: false, error: "Unauthorized" }
   if (!adviserUserId) return { ok: false, error: "Adviser ID is required." }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: target } = await service
     .from("app_user")
@@ -746,7 +752,7 @@ export async function commitAdviserImportChunk(input: {
   } = await supabase.auth.getUser()
   if (!actingUser) return { ok: false, error: "Unauthorized" }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const lookups = await getAdviserImportLookups(service)
   const adviserRoleId = await resolveRoleIdByCode(service, "adviser")
   if (!adviserRoleId) return { ok: false, error: "Adviser role not found." }

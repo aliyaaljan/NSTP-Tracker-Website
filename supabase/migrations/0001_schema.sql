@@ -49,7 +49,7 @@ create table attendance_session_status (
 
 create table appeal_status (
   appeal_status_id uuid primary key default gen_random_uuid(),
-  code text not null unique,          -- 'pending'|'under_review'|'approved'|'rejected'|'withdrawn'
+  code text not null unique,          -- 'pending'|'under_review'|'approved'|'rejected'|'canceled'
   name text not null
 );
 
@@ -745,6 +745,14 @@ $$;
 -- Trigger fn: append one audit_log row per change. Executes as owner
 -- (SECURITY DEFINER); EXECUTE is revoked from all roles since triggers
 -- do not require it and it must stay off the PostgREST RPC surface (F6).
+--
+-- Who made the change (Concern 2 Step 7c, 2026-12-13): the signed-in user; or, for a
+-- server write with the service role, the user the app names in the x-nstp-actor
+-- request header (createSupabaseServiceClient(actorUserId), lib/supabase). The header
+-- is trusted only on service-role requests, so a signed-in user is always identified
+-- by their own JWT and can't claim to be someone else. A non-uuid header, or an id
+-- with no app_user row, records System (null) instead of failing the write on the
+-- actor FK. Cron jobs and SQL-editor runs carry no header and stay System.
 create or replace function public.fn_audit_log()
 returns trigger language plpgsql security definer
 set search_path = public, pg_temp as $$
@@ -753,7 +761,19 @@ declare
   _old jsonb := null;
   _new jsonb := null;
   _changed text[];
+  _actor uuid := auth.uid();
+  _header text;
 begin
+  if _actor is null and auth.role() = 'service_role' then
+    _header := nullif(current_setting('request.headers', true), '')::json ->> 'x-nstp-actor';
+    if _header ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+      _actor := _header::uuid;
+    end if;
+  end if;
+  if _actor is not null and not exists (select 1 from public.app_user where app_user_id = _actor) then
+    _actor := null;
+  end if;
+
   if tg_op = 'DELETE' then
     _record_id := (to_jsonb(old) ->> (tg_table_name || '_id'))::uuid;
     _old := to_jsonb(old);
@@ -773,7 +793,7 @@ begin
   end if;
 
   insert into public.audit_log (actor_user_id, table_name, record_id, action, old_data, new_data, changed_fields)
-  values (auth.uid(), tg_table_name, _record_id, tg_op, _old, _new, _changed);
+  values (_actor, tg_table_name, _record_id, tg_op, _old, _new, _changed);
 
   return null;
 end;
@@ -864,12 +884,12 @@ create trigger trg_audit_section_update after update on section
 -- table labels are seeded in 0006).
 insert into audit_table_label (table_name, label) values
   ('app_user',           'user account'),
-  ('appeal',             'appeal'),
-  ('attendance_session', 'attendance'),
+  ('appeal',             'request'),
+  ('attendance_session', 'attendance session'),
   ('enrollment',         'enrollment'),
   ('form',               'form'),
   ('section',            'class')
-on conflict (table_name) do nothing;
+on conflict (table_name) do update set label = excluded.label;
 
 insert into audit_field_label (table_name, field_name, label, field_type) values
   ('app_user', 'email',          'email',          'text'),

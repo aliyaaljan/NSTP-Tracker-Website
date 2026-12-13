@@ -23,7 +23,8 @@ import {
 } from "@/lib/admin/site-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
-import { formatClassLabel } from "@/lib/shared/class-label"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
+import { formatClassLabel, withDistinctClassLabels } from "@/lib/shared/class-label"
 import {
   getSiteDeleteImpact,
   isForeignKeyViolation,
@@ -87,7 +88,7 @@ export async function getSiteListData(query: SiteListQuery): Promise<SiteListPag
       ?.map(mapSiteListDbRow)
       .filter((row): row is NonNullable<typeof row> => row !== null) ?? []
 
-  const sections: SiteListSectionOption[] =
+  const sections: SiteListSectionOption[] = withDistinctClassLabels(
     sectionsRes.data
       ?.map((row) => ({
         sectionId: row.section_id as string,
@@ -101,8 +102,13 @@ export async function getSiteListData(query: SiteListQuery): Promise<SiteListPag
         adviserUserId: (row.adviser_user_id as string | null) ?? "",
         supervisorName:
           (row.adviser as { full_name?: string } | null)?.full_name ?? "Unassigned",
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label)) ?? []
+      })) ?? [],
+    (s) => ({
+      courseCode: s.courseCode,
+      facilitatorName: s.adviserUserId ? s.supervisorName : null,
+      schoolYear: s.schoolYear,
+    })
+  ).sort((a, b) => a.label.localeCompare(b.label))
 
   const advisers: SiteListAdviserOption[] = facilitatorPool
     .filter((m) => m.isActive || m.sectionId !== null)
@@ -158,7 +164,7 @@ export async function createSite(payload: SiteCreatePayload): Promise<SiteMutati
   const validationError = validateSiteCreatePayload(payload)
   if (validationError) return { ok: false, error: validationError }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: section } = await service
     .from("section")
@@ -208,7 +214,7 @@ export async function updateSite(payload: SiteUpdatePayload): Promise<SiteMutati
     }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: section } = await service
     .from("section")
@@ -280,7 +286,7 @@ export async function deleteSite(geofenceId: string): Promise<SiteMutationResult
     }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const impact = await getSiteDeleteImpact(service, geofenceId)
   if (impact.state === "blocked") {

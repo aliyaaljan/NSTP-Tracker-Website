@@ -1,11 +1,33 @@
 import "server-only"
 
-import type { createSupabaseServerClient } from "@/lib/supabase/server-client"
+import type { SupabaseClient } from "@supabase/supabase-js"
 import type { AuditLogDbRow } from "@/lib/admin/audit-log"
+
+/** UUID → label for audit summaries: appeal/enrollment/session statuses and roles. */
+export async function fetchAuditLookupMap(client: SupabaseClient): Promise<Record<string, string>> {
+  const [
+    { data: appealStatus },
+    { data: enrollmentStatus },
+    { data: roles },
+    { data: attendanceStatus },
+  ] = await Promise.all([
+    client.from("appeal_status").select("appeal_status_id, name"),
+    client.from("enrollment_status").select("enrollment_status_id, name"),
+    client.from("role").select("role_id, code"),
+    client.from("attendance_session_status").select("attendance_session_status_id, name"),
+  ])
+
+  const map: Record<string, string> = {}
+  appealStatus?.forEach((s) => (map[s.appeal_status_id] = s.name.replace(/_/g, " ")))
+  enrollmentStatus?.forEach((s) => (map[s.enrollment_status_id] = s.name))
+  roles?.forEach((r) => (map[r.role_id] = r.code))
+  attendanceStatus?.forEach((s) => (map[s.attendance_session_status_id] = s.name.replace(/_/g, " ")))
+  return map
+}
 
 /** Adds class-status names, and the facilitators named in class rows, to an audit UUID map. */
 export async function addSectionAuditNames(
-  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  supabase: SupabaseClient,
   rows: Array<Pick<AuditLogDbRow, "table_name" | "old_data" | "new_data">>,
   map: Record<string, string>
 ): Promise<void> {

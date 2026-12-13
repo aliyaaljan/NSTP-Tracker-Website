@@ -1,6 +1,7 @@
 import "server-only"
 import nodemailer from "nodemailer"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { escapeHtml, isDevTestEmail } from "@/lib/email/email-format"
 import { wantsNotification } from "@/lib/notifications/preferences"
 
 // SMTP congiguration
@@ -25,10 +26,7 @@ async function getUserEmail(userId: string): Promise<string | null> {
     const { data, error } = await service.auth.admin.getUserById(userId)
 
     if (error) {
-      console.error(
-        `[Email Service] Failed to fetch auth for ${userId}. Missing Service Role Key?`,
-        error.message
-      )
+      console.error(`[Email Service] No sign-in account for ${userId}: ${error.message}`)
       return null
     }
     if (!data.user?.email) {
@@ -42,16 +40,10 @@ async function getUserEmail(userId: string): Promise<string | null> {
   }
 }
 
-/**
- *
- */
+/** False for the fake dev accounts (isDevTestEmail); everyone else gets mail. */
 function isDeliverable(email: string): boolean {
-  const normalized = email.toLowerCase()
-
-  if (normalized.includes("dummy") || normalized.includes("test")) {
-    console.log(
-      `[Email Service] Skipped sending to known dummy account: ${email}`
-    )
+  if (isDevTestEmail(email)) {
+    console.log(`[Email Service] Skipped dev test account: ${email}`)
     return false
   }
   return true
@@ -114,12 +106,12 @@ export async function notifyAdviserOnAppeal(appealId: string) {
 
   await sendMailSafe(
     adviserEmail,
-    `New Attendance Appeal from ${studentName}`,
+    `New request from ${studentName}`,
     `
-      <h3>New Attendance Request</h3>
-      <p><strong>Student:</strong> ${studentName}</p>
-      <p><strong>Request:</strong> ${appeal.title}</p>
-      <p>Please log in to the NSTP portal to review and resolve this request.</p>
+      <h3>New Request</h3>
+      <p><strong>Student:</strong> ${escapeHtml(studentName)}</p>
+      <p><strong>Request:</strong> ${escapeHtml(appeal.title)}</p>
+      <p>Please log in to the NSTP portal to review it.</p>
     `
   )
 }
@@ -148,10 +140,8 @@ export async function notifyStudentOnAppealResolved(
     `Update on your request: ${appeal.title}`,
     `
       <h3>Request Status Updated</h3>
-      <p>Your request titled "<strong>${
-        appeal.title
-      }</strong>" has been <strong>${status.toUpperCase()}</strong> by your facilitator.</p>
-      <p>Please check your NSTP dashboard for any additional notes.</p>
+      <p>Your request titled "<strong>${escapeHtml(appeal.title)}</strong>" has been <strong>${escapeHtml(status.toUpperCase())}</strong> by your facilitator.</p>
+      <p>Open Requests in the NSTP portal to see your facilitator's note.</p>
     `
   )
 }
@@ -189,8 +179,8 @@ export async function notifyAdviserOnSubmission(submissionId: string) {
     `New Document Submission: ${formTitle}`,
     `
       <h3>New Form Submission</h3>
-      <p><strong>Student:</strong> ${studentName}</p>
-      <p><strong>Document:</strong> ${formTitle}</p>
+      <p><strong>Student:</strong> ${escapeHtml(studentName)}</p>
+      <p><strong>Document:</strong> ${escapeHtml(formTitle)}</p>
       <p>Log in to your facilitator dashboard to review this submission.</p>
     `
   )
@@ -228,7 +218,7 @@ export async function notifyStudentOnSubmissionReviewed(
     `Document Review: ${formTitle}`,
     `
       <h3>Document Reviewed</h3>
-      <p>Your submission for "<strong>${formTitle}</strong>" has been marked as <strong>${status.toUpperCase()}</strong>.</p>
+      <p>Your submission for "<strong>${escapeHtml(formTitle)}</strong>" has been marked as <strong>${escapeHtml(status.toUpperCase())}</strong>.</p>
       <p>Please check your student dashboard for any comments from your facilitator.</p>
     `
   )
@@ -263,10 +253,10 @@ export async function notifyAdviserOnAppealCanceled(appealId: string) {
 
     await sendMailSafe(
       adviserEmail,
-      `Withdrawn Request: ${appeal.title} (${studentName})`,
+      `Withdrawn request: ${appeal.title} (${studentName})`,
       `
-        <h3>Attendance Request Withdrawn</h3>
-        <p>This is to inform you that <strong>${studentName}</strong> has withdrawn their submitted request titled "<strong>${appeal.title}</strong>".</p>
+        <h3>Request Withdrawn</h3>
+        <p>This is to inform you that <strong>${escapeHtml(studentName)}</strong> has withdrawn their submitted request titled "<strong>${escapeHtml(appeal.title)}</strong>".</p>
         <p>The record has been updated automatically and removed from your active review queue. No action is required on your part.</p>
       `
     )

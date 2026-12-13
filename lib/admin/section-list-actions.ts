@@ -23,6 +23,7 @@ import {
 } from "@/lib/admin/section-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
 import { formatSectionCutoffTime } from "@/lib/shared/cutoff-time"
 import {
   getSectionDeleteImpact,
@@ -223,7 +224,7 @@ export async function createSection(
     return { ok: false, error: "Invalid section status." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const adviserError = await assertActiveAdviser(service, payload.adviserUserId)
   if (adviserError) return { ok: false, error: adviserError }
@@ -269,7 +270,7 @@ export async function updateSection(
     return { ok: false, error: "Invalid section status." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { data: current } = await service
     .from("section")
@@ -344,7 +345,7 @@ export async function archiveSection(sectionId: string): Promise<SectionMutation
     return { ok: false, error: "Archived status not found." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { error } = await service
     .from("section")
     .update({
@@ -387,7 +388,7 @@ export async function deleteSection(
     return { ok: false, error: "Section ID is required." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const impact = await getSectionDeleteImpact(service, sectionId)
   if (impact.state === "blocked") {

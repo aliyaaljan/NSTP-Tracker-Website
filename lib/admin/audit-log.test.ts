@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   auditLogRangeStart,
   buildAuditLogSubtitle,
+  describeCreatedOrDeleted,
   formatAuditLogTimestamp,
+  mapAuditLogDbRow,
   sanitizeLogSummary,
 } from "@/lib/admin/audit-log"
 
@@ -213,5 +215,57 @@ describe("flag and attendance wording", () => {
         uuidMap: {},
       })
     ).toBe("enrollment updated (student leader: 'no' → 'yes')")
+  })
+})
+
+describe("describeCreatedOrDeleted", () => {
+  it("shows the time-in of an attendance session, in Manila time", () => {
+    expect(
+      describeCreatedOrDeleted("INSERT", "attendance_session", "attendance session", { started_at: "2026-12-13T01:05:00Z" }, {})
+    ).toBe("Created attendance session · time-in Dec 13, 9:05 AM")
+  })
+
+  it("names a deleted request by its title", () => {
+    expect(describeCreatedOrDeleted("DELETE", "appeal", "request", { title: "Fix my time" }, {})).toBe(
+      "Deleted request: Fix my time"
+    )
+  })
+
+  it("names a new account", () => {
+    expect(describeCreatedOrDeleted("INSERT", "app_user", "user account", { full_name: "Juan Dela Cruz" }, {})).toBe(
+      "Created user account: Juan Dela Cruz"
+    )
+  })
+
+  it("shows an enrollment's status", () => {
+    expect(
+      describeCreatedOrDeleted("INSERT", "enrollment", "enrollment", { enrollment_status_id: "id" }, { id: "Active" })
+    ).toBe("Created enrollment (active)")
+  })
+
+  it("falls back to the label alone", () => {
+    expect(describeCreatedOrDeleted("DELETE", "thing", "Thing", { title: "x" }, {})).toBe("Deleted thing")
+    expect(describeCreatedOrDeleted("INSERT", "appeal", "request", null, {})).toBe("Created request")
+  })
+
+  it("is used for created rows instead of the view's wording", () => {
+    const row = mapAuditLogDbRow(
+      {
+        audit_log_id: "a",
+        created_at: "2026-12-13T01:05:00Z",
+        app_user_id: null,
+        actor_name: "System",
+        table_name: "appeal",
+        table_label: "request",
+        record_id: "r",
+        action: "INSERT",
+        summary: "Created a new request: Fix my time",
+        old_data: null,
+        new_data: { title: "Fix my time" },
+        changed_fields: null,
+      },
+      {}
+    )
+    expect(row?.title).toBe("Created request: Fix my time")
   })
 })

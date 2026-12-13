@@ -1776,55 +1776,10 @@ begin
 end;
 $function$;
 
--- get_adviser_recent_activity — last 7 days of audit activity for the adviser
---
--- Reconciled 2026-07 against live drift: the deployed function had been
--- hand-edited to return a human-readable "X mins/hours/days ago" string
--- (created_at_hours) instead of this migration's raw created_at timestamptz —
--- app/facilitator/dashboard/page.tsx reads `item.created_at_hours`, so the
--- live shape is the one the app actually needs. That hand-edit also dropped
--- the auth.uid() guard below (any signed-in user could read any adviser's
--- activity feed) and the pinned search_path. This version keeps the live
--- return shape and formatting logic, restores the guard, and pins search_path.
-create or replace function public.get_adviser_recent_activity(p_adviser_user_id uuid)
-returns table(summary text, created_at_hours text)
-language plpgsql stable security definer
-set search_path = public, pg_temp
-as $function$
-begin
-  if not (p_adviser_user_id = auth.uid() or public.app_is_admin()) then
-    raise exception 'not authorized to read this adviser''s activity';
-  end if;
-
-  return query
-  select
-    ar.summary,
-    case
-      when extract(epoch from (now() - ar.created_at)) < 3600 then
-        floor(extract(epoch from (now() - ar.created_at)) / 60)::text ||
-        case
-          when floor(extract(epoch from (now() - ar.created_at)) / 60) = 1 then ' min ago'
-          else ' mins ago'
-        end
-      when extract(epoch from (now() - ar.created_at)) > 86400 then
-        floor(extract(epoch from (now() - ar.created_at)) / 86400)::text ||
-        case
-          when floor(extract(epoch from (now() - ar.created_at)) / 86400) = 1 then ' day ago'
-          else ' days ago'
-        end
-      else
-        floor(extract(epoch from (now() - ar.created_at)) / 3600)::text ||
-        case
-          when floor(extract(epoch from (now() - ar.created_at)) / 3600) = 1 then ' hour ago'
-          else ' hours ago'
-        end
-    end as created_at_hours
-  from public.audit_log_readable ar
-  join app_user au on au.app_user_id = ar.app_user_id
-  where ar.created_at >= now() - interval '7 days'
-    and au.app_user_id = p_adviser_user_id;
-end;
-$function$;
+-- get_adviser_recent_activity removed 2026-12-13 (Concern 2 Step 7c): Recent Activity now
+-- reads the Audit Log through lib/facilitator/recent-activity-actions.ts, in the Audit
+-- Log's wording.
+drop function if exists public.get_adviser_recent_activity(uuid);
 
 -- ------------------------------------------------------------
 -- Facilitator "My Students" / dashboard drift RPCs (Rows 108 + 109).
@@ -1899,9 +1854,7 @@ end;
 $function$;
 
 -- get_students_stats — per-section completion + pending-request counts
--- 'pending' is the live open-appeal code; 'open' kept as a superset so a
--- fresh migration DB (which seeds 'open') counts the same appeals. See the
--- appeal_status seed drift note.
+-- Pending = pending + under_review (appeal_status has no 'open' since 2026-07-22).
 -- Captured from live 2026-12-13: In Progress = some hours but not done, the same
 -- rule as My Students' list filter.
 create or replace function public.get_students_stats(p_adviser_user_id uuid)
@@ -1929,7 +1882,7 @@ begin
       on att.enrollment_id = e.enrollment_id
       and att.attendance_session_status_id not in (
             select attendance_session_status_id from attendance_session_status
-            where code in ('voided', 'open', 'under_appeal')
+            where code in ('voided', 'open')
           )
     where e.enrollment_status_id = (
             select enrollment_status_id from enrollment_status where code = 'active'
@@ -1944,7 +1897,7 @@ begin
     join enrollment e on e.enrollment_id = appe.enrollment_id
     where appe.appeal_status_id in (
             select appeal_status_id from appeal_status
-            where code in ('pending', 'open', 'under_review')
+            where code in ('pending', 'under_review')
           )
     group by e.section_id
   ),
@@ -2265,7 +2218,6 @@ begin
   foreach fn in array array[
     'public.get_adviser_dashboard_data(uuid)',
     'public.get_sections(uuid)',
-    'public.get_adviser_recent_activity(uuid)',
     'public.get_active_sem(uuid)',
     'public.get_students_stats(uuid)',
     'public.get_my_students(uuid)',

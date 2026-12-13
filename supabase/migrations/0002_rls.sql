@@ -260,6 +260,28 @@ alter table attendance_event enable row level security;
 create policy attendance_event_read on attendance_event for select to authenticated
   using (public.app_can_access_enrollment(enrollment_id));
 
+-- Column lockdown (Concern 2 Step 7c, 2026-12-13). RLS above lets a student read
+-- their own sessions and events, but the raw flag reasons and the events' GPS /
+-- device / IP / QR columns are staff data: device ids, IP addresses and, in a
+-- shared_device flag, another student's name. Signed-in users get every other
+-- column. The app reads these with the service role (students only ever see
+-- toStudentFlag / toStudentView wording) or through SECURITY DEFINER RPCs.
+-- Revoking the table privilege also revokes the column privileges, so revoke first.
+-- A NEW column on either table is unreadable to signed-in users until it is added
+-- to the matching grant here. Realtime is unaffected: realtime.apply_rls leaves out
+-- columns the subscriber can't read.
+revoke select on public.attendance_session from anon, authenticated;
+grant select (attendance_session_id, enrollment_id, attendance_session_status_id,
+              started_at, ended_at, duration_minute, void_reason, resolution_note,
+              is_flagged, created_at, updated_at)
+  on public.attendance_session to authenticated;
+
+revoke select on public.attendance_event from anon, authenticated;
+grant select (attendance_event_id, enrollment_id, attendance_session_id,
+              attendance_event_type_id, attendance_event_source_id, effective_at,
+              recorded_at, recorded_by_user_id, generated_at, corrects_event_id, created_at)
+  on public.attendance_event to authenticated;
+
 -- ============================================================
 -- Appeals — student raises and reads own; adviser/admin read & resolve
 -- ============================================================

@@ -204,6 +204,54 @@ export function buildAuditLogSubtitle(
   return `${actorName} | ${tableLabel} · ${actionVerb(action)}`
 }
 
+/** What a created/deleted row was: its title/name/time, not just its table. */
+function recordDetail(
+  tableName: string,
+  data: Record<string, unknown> | null,
+  uuidMap: Record<string, string>
+): string {
+  if (!data) return ""
+  const text = (key: string) => auditValueText(data[key])
+  const named = (key: string) => (text(key) ? `: ${text(key)}` : "")
+  switch (tableName) {
+    case "app_user":
+      return named("full_name")
+    case "appeal":
+    case "form":
+    case "form_requirement":
+      return named("title")
+    case "section":
+      return named("course_code")
+    case "form_submission":
+      return named("file_name")
+    case "enrollment": {
+      const status = uuidMap[text("enrollment_status_id")]
+      return status ? ` (${status.toLowerCase()})` : ""
+    }
+    case "attendance_session": {
+      const started = text("started_at")
+      const at = started
+        ? manilaDateTime(started, "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+        : ""
+      return at ? ` · time-in ${at}` : ""
+    }
+    default:
+      return ""
+  }
+}
+
+/** "Created attendance session · time-in Dec 13, 9:05 AM", "Deleted user account: Juan Dela Cruz". */
+export function describeCreatedOrDeleted(
+  action: "INSERT" | "DELETE",
+  tableName: string,
+  tableLabel: string,
+  data: Record<string, unknown> | null,
+  uuidMap: Record<string, string>
+): string {
+  const verb = action === "INSERT" ? "Created" : "Deleted"
+  return `${verb} ${tableLabel.toLowerCase()}${recordDetail(tableName, data, uuidMap)}`
+}
+
 export function mapAuditLogDbRow(
   row: AuditLogDbRow,
   uuidDictionary: Record<string, string>
@@ -211,15 +259,24 @@ export function mapAuditLogDbRow(
   const action = row.action as AuditLogAction
   if (!["INSERT", "UPDATE", "DELETE"].includes(action)) return null
 
-  const cleanSummary = sanitizeLogSummary({
-    summary: row.summary,
-    changed_fields: row.changed_fields,
-    old_data: row.old_data,
-    new_data: row.new_data,
-    tableLabel: row.table_label,
-    tableName: row.table_name,
-    uuidMap: uuidDictionary,
-  })
+  const cleanSummary =
+    action === "UPDATE"
+      ? sanitizeLogSummary({
+          summary: row.summary,
+          changed_fields: row.changed_fields,
+          old_data: row.old_data,
+          new_data: row.new_data,
+          tableLabel: row.table_label,
+          tableName: row.table_name,
+          uuidMap: uuidDictionary,
+        })
+      : describeCreatedOrDeleted(
+          action,
+          row.table_name,
+          row.table_label,
+          action === "INSERT" ? row.new_data : row.old_data,
+          uuidDictionary
+        )
 
   return {
     auditLogId: row.audit_log_id,

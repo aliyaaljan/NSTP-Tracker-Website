@@ -14,7 +14,7 @@ import {
 } from "@/lib/admin/audit-log"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { getActiveTermMeta } from "@/lib/admin/active-term"
-import { addSectionAuditNames } from "@/lib/admin/audit-log-lookups"
+import { addSectionAuditNames, fetchAuditLookupMap } from "@/lib/admin/audit-log-lookups"
 
 /**
  * Fetches everything the admin audit log page needs.
@@ -74,37 +74,6 @@ export async function getAuditLogData(
   const supabase = await createSupabaseServerClient()
   const rangeStart = auditLogRangeStart(query.dateRange)
 
-  const [
-    { data: appealStatus },
-    { data: enrollmentStatus },
-    { data: roles },
-    { data: attendanceStatus },
-  ] = await Promise.all([
-    supabase.from("appeal_status").select("appeal_status_id, name"),
-    supabase.from("enrollment_status").select("enrollment_status_id, name"),
-    supabase.from("role").select("role_id, code"),
-    supabase
-      .from("attendance_session_status")
-      .select("attendance_session_status_id, name"),
-  ])
-
-  // build dynamic dictionary server-side
-  const dynamicUuidMap: Record<string, string> = {}
-  appealStatus?.forEach(
-    (s) => (dynamicUuidMap[s.appeal_status_id] = s.name.replace(/_/g, " "))
-  )
-  enrollmentStatus?.forEach(
-    (s) => (dynamicUuidMap[s.enrollment_status_id] = s.name)
-  )
-  roles?.forEach((r) => (dynamicUuidMap[r.role_id] = r.code))
-  attendanceStatus?.forEach(
-    (s) =>
-      (dynamicUuidMap[s.attendance_session_status_id] = s.name.replace(
-        /_/g,
-        " "
-      ))
-  )
-
   // Fetch the filtered window; pagination is owned by the client so the
   // list count matches what export can include for the same filters.
   let auditQuery = supabase
@@ -120,9 +89,10 @@ export async function getAuditLogData(
     auditQuery = auditQuery.eq("action", query.action)
   }
 
-  const [{ data, error }, { data: authData }] = await Promise.all([
+  const [{ data, error }, { data: authData }, dynamicUuidMap] = await Promise.all([
     auditQuery,
     supabase.auth.getUser(),
+    fetchAuditLookupMap(supabase),
   ])
 
   if (error) {
