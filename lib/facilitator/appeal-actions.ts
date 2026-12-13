@@ -20,6 +20,7 @@ import { fetchFlagClearances } from "@/lib/attendance/session-detail"
 import { TIME_ORDER_ERROR, isTimeOrderRpcError } from "@/lib/attendance/session-time-order"
 import { notifyStudentOnAppealResolved } from "@/lib/email/notifications"
 import { notifyStudentOnResolutionPush } from "../push/notifications"
+import { notifyAfterResponse } from "@/lib/notifications/after-response"
 
 type ActionResult<T = void> =
   | { ok: true; data: T }
@@ -282,8 +283,11 @@ export async function resolveStudentRequest(
     revalidatePath("/facilitator/dashboard")
     revalidatePath("/facilitator/my-students")
 
-    await notifyStudentOnAppealResolved(appealId, decision).catch(console.error)
-    await notifyStudentOnResolutionPush(appealId, decision).catch(console.error)
+    notifyAfterResponse(
+      "request decision",
+      () => notifyStudentOnAppealResolved(appealId, decision),
+      () => notifyStudentOnResolutionPush(appealId, decision)
+    )
 
     return {
       ok: true,
@@ -432,11 +436,10 @@ export async function approveRequestWithCorrection(
     revalidatePath("/facilitator/dashboard")
     revalidatePath("/facilitator/my-students")
 
-    await notifyStudentOnAppealResolved(appealId, "approved").catch(
-      console.error
-    )
-    await notifyStudentOnResolutionPush(appealId, "approved").catch(
-      console.error
+    notifyAfterResponse(
+      "request approved",
+      () => notifyStudentOnAppealResolved(appealId, "approved"),
+      () => notifyStudentOnResolutionPush(appealId, "approved")
     )
 
     return {
@@ -482,8 +485,9 @@ export async function transitionToUnderReview(
 
     revalidatePath("/facilitator/dashboard")
     revalidatePath("/facilitator/my-students")
-    await notifyStudentOnResolutionPush(appealId, "under_review").catch(
-      console.error
+    notifyAfterResponse(
+      "request under review",
+      () => notifyStudentOnResolutionPush(appealId, "under_review")
     )
 
     return { ok: true, data: null }

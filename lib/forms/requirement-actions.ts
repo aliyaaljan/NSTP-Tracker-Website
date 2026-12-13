@@ -9,6 +9,7 @@ import {
   getSignedUrl,
 } from "@/lib/forms/storage"
 import { notifyStudentOnNewFormPush } from "../push/notifications"
+import { notifyAfterResponse } from "@/lib/notifications/after-response"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -109,10 +110,6 @@ export async function createGlobalRequirement(
       .select()
       .single()
     
-    notifyStudentOnNewFormPush(data.form_requirement_id).catch((err) =>
-      console.error("[createGlobalRequirement] notify", err)
-    )
-
     if (error) {
       if (templateFields.template_storage_path) {
         await deleteFormFile(templateFields.template_storage_path as string)
@@ -120,6 +117,8 @@ export async function createGlobalRequirement(
       console.error("[createGlobalRequirement]", error)
       return { ok: false, error: "Failed to create requirement" }
     }
+
+    notifyAfterResponse("new form", () => notifyStudentOnNewFormPush(data.form_requirement_id))
 
     return { ok: true, data: data as FormRequirement }
   } catch (err) {
@@ -251,10 +250,6 @@ export async function createSectionRequirement(
       .select()
       .single()
     
-    notifyStudentOnNewFormPush(data.form_requirement_id).catch((err) =>
-      console.error("[createSectionRequirement] notify", err)
-    )
-
     if (error) {
       if (templateFields.template_storage_path) {
         await deleteFormFile(templateFields.template_storage_path as string)
@@ -262,6 +257,8 @@ export async function createSectionRequirement(
       console.error("[createSectionRequirement]", error)
       return { ok: false, error: "Failed to create requirement" }
     }
+
+    notifyAfterResponse("new form", () => notifyStudentOnNewFormPush(data.form_requirement_id))
 
     return { ok: true, data: data as FormRequirement }
   } catch (err) {

@@ -98,6 +98,36 @@ describe("class audit entries", () => {
   })
 })
 
+describe("calendar date columns", () => {
+  it("shows a leader Valid Until as a date, not a time", () => {
+    expect(
+      sanitizeLogSummary({
+        summary: "",
+        changed_fields: ["is_student_leader", "leader_role_expires_at"],
+        old_data: { is_student_leader: false, leader_role_expires_at: null },
+        new_data: { is_student_leader: true, leader_role_expires_at: "2026-12-14" },
+        tableLabel: "enrollment",
+        tableName: "enrollment",
+        uuidMap: {},
+      })
+    ).toBe("enrollment updated (student leader: 'no' → 'yes', leader role valid until: 'none' → 'Dec 14, 2026')")
+  })
+
+  it("shows a form due date as a date", () => {
+    expect(
+      sanitizeLogSummary({
+        summary: "",
+        changed_fields: ["due_date"],
+        old_data: { due_date: "2026-12-20" },
+        new_data: { due_date: "2026-12-21" },
+        tableLabel: "form requirement",
+        tableName: "form_requirement",
+        uuidMap: {},
+      })
+    ).toContain("'Dec 20, 2026' → 'Dec 21, 2026'")
+  })
+})
+
 describe("flag and attendance wording", () => {
   const reason = (code: string, message = "m") => ({ at: "2026-12-12T12:23:10Z", code, message, meta: {} })
   const session = (fields: string[], old_data: Record<string, unknown>, new_data: Record<string, unknown>) =>

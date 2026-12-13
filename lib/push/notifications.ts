@@ -1,6 +1,8 @@
+import "server-only"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { lookupId } from "@/lib/lookups"
 import { sendPushToUser } from "@/lib/push/sendPush"
-import { checkNotificationPreference } from "../settings/NotificationPreferences"
+import { usersWantingNotification, wantsNotification } from "@/lib/notifications/preferences"
 
 export type ResolutionDecision = "approved" | "rejected" | "under_review"
 
@@ -34,7 +36,7 @@ export async function notifyAdviserOnAppealPush(appealId: string) {
 
   if (!adviserId) return
 
-  const pushEnabled = await checkNotificationPreference(adviserId, "push")
+  const pushEnabled = await wantsNotification(adviserId, "push")
   if (!pushEnabled) return
 
   await sendPushToUser(adviserId, {
@@ -69,7 +71,7 @@ export async function notifyStudentOnResolutionPush(
     return
   }
 
-  const pushEnabled = await checkNotificationPreference(appeal.requester_user_id, "push")
+  const pushEnabled = await wantsNotification(appeal.requester_user_id, "push")
   if (!pushEnabled) return
 
   const typeName = (appeal as any).appeal_type?.name ?? "request"
@@ -124,7 +126,7 @@ export async function notifyAdviserOnAppealCanceledPush(appealId: string) {
   const adviserId = (appeal.enrollment as any).section.adviser_user_id
   if (!adviserId) return
 
-  const pushEnabled = await checkNotificationPreference(adviserId, "push")
+  const pushEnabled = await wantsNotification(adviserId, "push")
   if (!pushEnabled) return
 
   await sendPushToUser(adviserId, {
@@ -160,7 +162,7 @@ export async function notifyAdviserOnSubmissionPush(submissionId: string) {
 
   if (!adviserId) return
 
-  const pushEnabled = await checkNotificationPreference(adviserId, "push")
+  const pushEnabled = await wantsNotification(adviserId, "push")
   if (!pushEnabled) return
 
   await sendPushToUser(adviserId, {
@@ -187,7 +189,7 @@ export async function notifyStudentOnSubmissionReviewedPush(submissionId: string
     const formTitle = (sub.form_requirement as any).title
     const studentId = (sub.enrollment as any).student_user_id
   
-  const pushEnabled = await checkNotificationPreference(studentId, "push")
+  const pushEnabled = await wantsNotification(studentId, "push")
   if (!pushEnabled) return
 
   await sendPushToUser(studentId, {
@@ -211,7 +213,20 @@ export async function notifyStudentOnNewFormPush(requirementId: string) {
     return
   }
 
-  let studentQuery = service.from("enrollment").select("student_user_id, section_id")
+  // Current students only: an active enrollment in an active class of the active term.
+  const [activeEnrollmentId, activeSectionId] = await Promise.all([
+    lookupId("enrollment_status", "active"),
+    lookupId("section_status", "active"),
+  ])
+
+  let studentQuery = service
+    .from("enrollment")
+    .select(
+      "student_user_id, section_id, section:section_id!inner(section_status_id, term:term_id!inner(is_active))"
+    )
+    .eq("enrollment_status_id", activeEnrollmentId)
+    .eq("section.section_status_id", activeSectionId)
+    .eq("section.term.is_active", true)
 
   if (requirement.section_id) {
     studentQuery = studentQuery.eq("section_id", requirement.section_id)
@@ -219,10 +234,11 @@ export async function notifyStudentOnNewFormPush(requirementId: string) {
 
   const { data: enrollments, error: enrollError } = await studentQuery
 
-  if (enrollError || !enrollments?.length) {
+  if (enrollError) {
     console.error("notifyStudentOnNewFormPush: enrollments failed", enrollError)
     return
   }
+  if (!enrollments?.length) return
 
   let targetEnrollments = enrollments
 
@@ -241,20 +257,16 @@ export async function notifyStudentOnNewFormPush(requirementId: string) {
     )
   }
 
-  const studentIds = [
-    ...new Set(targetEnrollments.map((e: { student_user_id: string }) => e.student_user_id)),
-  ]
+  const studentIds = targetEnrollments.map((e: { student_user_id: string }) => e.student_user_id)
+  const wanting = await usersWantingNotification(studentIds, "push")
 
   await Promise.allSettled(
-    studentIds.map(async (studentId) => {
-      const pushEnabled = await checkNotificationPreference(studentId, "push")
-      if (!pushEnabled) return
-
-      await sendPushToUser(studentId, {
+    [...wanting].map((studentId) =>
+      sendPushToUser(studentId, {
         title: "New Form Requirement",
         body: `A new form "${requirement.title}" has been added`,
         url: `/student/forms`,
       })
-    })
+    )
   )
 }

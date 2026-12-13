@@ -29,6 +29,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { provisionUser, syncUserEmail, findAppUserByEmail } from "@/lib/admin/user-provision"
 import { getFacilitatorPool } from "@/lib/admin/facilitator-pool"
 import {
+  deleteOperationalUserRows,
   getStudentDeleteImpact,
   isForeignKeyViolation,
   type DeleteImpact,
@@ -513,8 +514,7 @@ export async function hardDeleteStudent(
   }
 
   if (willDeleteAccount && studentUserId) {
-    // login_session has no cascade — clear it first (operational, not historical).
-    await service.from("login_session").delete().eq("app_user_id", studentUserId)
+    await deleteOperationalUserRows(service, studentUserId)
     const { error: userError } = await service
       .from("app_user")
       .delete()

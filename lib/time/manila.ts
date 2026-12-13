@@ -99,6 +99,12 @@ export function manilaLongDay(value: DateInput): string {
   return formatWith(longDayFormat, value, "")
 }
 
+/** A calendar date "2026-12-14" → "Dec 14, 2026" (no zone shift); "" when invalid. */
+export function dateKeyLabel(key: string | null | undefined): string {
+  if (!key || !/^\d{4}-\d{2}-\d{2}$/.test(key)) return ""
+  return manilaLongDay(new Date(`${key}T00:00:00+08:00`))
+}
+
 /** A Manila date ("YYYY-MM-DD") + "HH:MM" → ISO instant; null when incomplete or invalid. */
 export function manilaIso(date: string, hm: string): string | null {
   if (!date || !hm) return null

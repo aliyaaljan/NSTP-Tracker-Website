@@ -18,8 +18,14 @@ import {
 } from "@/lib/email/notifications"
 import { notifyAdviserOnAppealPush, notifyAdviserOnAppealCanceledPush } from "../push/notifications"
 import { revalidatePath } from "next/cache"
+import {
+  REQUEST_ATTACHMENTS_BUCKET,
+  isOwnAttachmentPath,
+} from "@/lib/student/request-attachment-path"
+import { notifyAfterResponse } from "@/lib/notifications/after-response"
 
 const MAX_NUM_ATTACHMENT = 1
+const BAD_ATTACHMENT = "That attachment couldn't be used. Remove it and attach the file again."
 
 type ActionResult<T = void> =
   | { ok: true; data: T }
@@ -33,6 +39,24 @@ type RequestAttachment = {
 }
 
 type ServerClient = Awaited<ReturnType<typeof createSupabaseServerClient>>
+
+/** Removes uploaded files no request points to (a failed submit or edit). Own folder only. */
+async function removeUnattachedFiles(userId: string, paths: string[]): Promise<void> {
+  const own = paths.filter((p) => isOwnAttachmentPath(userId, p))
+  if (own.length === 0) return
+  const service = createSupabaseServiceClient()
+  const { data, error: lookupError } = await service
+    .from("appeal_attachment")
+    .select("storage_path")
+    .in("storage_path", own)
+  // without the lookup we can't tell what is attached, so delete nothing
+  if (lookupError) return console.error("[removeUnattachedFiles] lookup", lookupError)
+  const attached = new Set((data ?? []).map((r: { storage_path: string }) => r.storage_path))
+  const orphans = own.filter((p) => !attached.has(p))
+  if (orphans.length === 0) return
+  const { error } = await service.storage.from(REQUEST_ATTACHMENTS_BUCKET).remove(orphans)
+  if (error) console.error("[removeUnattachedFiles]", error)
+}
 
 /**
  * The flag codes to store on a request (Step 11b). null unless it explains a
@@ -119,9 +143,7 @@ export async function getStudentRequests(
         body: app.details || "",
         status: uiStatus,
         statusCode: app.appeal_status?.code ?? "",
-        note: app.resolution_note
-          ? `Adviser's Note: ${app.resolution_note}`
-          : `Adviser's Note: ${uiStatus}`,
+        resolutionNote: app.resolution_note?.trim() || null,
         date: manilaDate(app.created_at, "en-US", {
           month: "long",
           day: "numeric",
@@ -154,13 +176,20 @@ export async function submitStudentRequest(
   structured: StructuredCorrection = {},
   leaderRoleExpiresAt?: string | null
 ): Promise<ActionResult<any>> {
+  const uploaded = attachments.map((a) => a.storage_path)
+  let userId: string | null = null
   try {
     const supabase = await createSupabaseServerClient()
     const {
       data: { user },
     } = await supabase.auth.getUser()
     if (!user) return { ok: false, error: "Not authenticated" }
+    userId = user.id
+    if (uploaded.some((p) => !isOwnAttachmentPath(user.id, p))) {
+      return { ok: false, error: BAD_ATTACHMENT }
+    }
     if (attachments.length > MAX_NUM_ATTACHMENT) {
+      await removeUnattachedFiles(user.id, uploaded)
       return {
         ok: false,
         error: `You can attach at most ${MAX_NUM_ATTACHMENT} files per request`,
@@ -168,7 +197,10 @@ export async function submitStudentRequest(
     }
 
     const flags = await flagCodesToStore(supabase, enrollmentId, structured, null)
-    if (!flags.ok) return { ok: false, error: flags.error }
+    if (!flags.ok) {
+      await removeUnattachedFiles(user.id, uploaded)
+      return { ok: false, error: flags.error }
+    }
 
     const openStatusId = await lookupId("appeal_status", "pending")
 
@@ -207,16 +239,21 @@ export async function submitStudentRequest(
         .insert(rows)
 
       if (attachmentError) {
-        await supabase.from("appeal").delete().eq("appeal_id", data.appeal_id)
+        // service role: students have no DELETE policy on appeal
+        await createSupabaseServiceClient().from("appeal").delete().eq("appeal_id", data.appeal_id)
         throw attachmentError
       }
     }
 
-    await notifyAdviserOnAppeal(data.appeal_id).catch(console.error)
-    await notifyAdviserOnAppealPush(data.appeal_id).catch(console.error)
+    notifyAfterResponse(
+      "new request",
+      () => notifyAdviserOnAppeal(data.appeal_id),
+      () => notifyAdviserOnAppealPush(data.appeal_id)
+    )
 
     return { ok: true, data: null }
   } catch (err: any) {
+    if (userId) await removeUnattachedFiles(userId, uploaded)
     return { ok: false, error: err.message }
   }
 }
@@ -236,6 +273,8 @@ export async function updateStudentRequest(
   attachments?: { toInsert: RequestAttachment[]; removePaths: string[] },
   leaderRoleExpiresAt?: string | null
 ): Promise<ActionResult<any>> {
+  const uploaded = attachments?.toInsert?.map((a) => a.storage_path) ?? []
+  let userId: string | null = null
   try {
     const supabase = await createSupabaseServerClient()
     const service = createSupabaseServiceClient()
@@ -244,6 +283,15 @@ export async function updateStudentRequest(
       data: { user },
     } = await supabase.auth.getUser()
     if (!user) return { ok: false, error: "Not authenticated" }
+    userId = user.id
+    if (uploaded.some((p) => !isOwnAttachmentPath(user.id, p))) {
+      return { ok: false, error: BAD_ATTACHMENT }
+    }
+    // a refused edit must not leave the newly uploaded file behind
+    const refuse = async (error: string): Promise<ActionResult<any>> => {
+      await removeUnattachedFiles(user.id, uploaded)
+      return { ok: false, error }
+    }
 
     const { data: existingAppeal, error: fetchError } = await service
       .from("appeal")
@@ -252,21 +300,15 @@ export async function updateStudentRequest(
       .maybeSingle()
 
     if (fetchError || !existingAppeal) {
-      return { ok: false, error: "Request record not found" }
+      return refuse("Request record not found")
     }
     if (existingAppeal.requester_user_id !== user.id) {
-      return {
-        ok: false,
-        error: "Unauthorized access: You do not own this record",
-      }
+      return refuse("Unauthorized access: You do not own this record")
     }
 
     const openStatusId = await lookupId("appeal_status", "pending")
     if (existingAppeal.appeal_status_id !== openStatusId) {
-      return {
-        ok: false,
-        error: "This request is already being processed and cannot be modified",
-      }
+      return refuse("This request is already being processed and cannot be modified")
     }
 
     const updatePayload: Record<string, unknown> = {
@@ -282,7 +324,7 @@ export async function updateStudentRequest(
         structured,
         appealId
       )
-      if (!flags.ok) return { ok: false, error: flags.error }
+      if (!flags.ok) return refuse(flags.error)
 
       updatePayload.attendance_session_id =
         structured.attendanceSessionId ?? null
@@ -308,17 +350,23 @@ export async function updateStudentRequest(
       const toInsert = attachments.toInsert ?? []
 
       if (removePaths.length > 0) {
-        const { error: deleteRowError } = await service
+        // only this request's own rows decide which files go
+        const { data: removedRows, error: deleteRowError } = await service
           .from("appeal_attachment")
           .delete()
           .eq("appeal_id", appealId)
           .in("storage_path", removePaths)
+          .select("storage_path")
         if (deleteRowError) throw deleteRowError
 
-        const { error: storageError } = await service.storage
-          .from("request-attachments")
-          .remove(removePaths)
-        if (storageError) throw storageError
+        const removed = (removedRows ?? []).map((r: { storage_path: string }) => r.storage_path)
+        if (removed.length > 0) {
+          const { error: storageError } = await service.storage
+            .from(REQUEST_ATTACHMENTS_BUCKET)
+            .remove(removed)
+          // the row is gone and the edit is saved; a leftover file is harmless
+          if (storageError) console.error("[updateStudentRequest] file remove failed", storageError)
+        }
       }
 
       if (toInsert.length > 0) {
@@ -351,6 +399,7 @@ export async function updateStudentRequest(
     return { ok: true, data: null }
   } catch (err: any) {
     console.error("[updateStudentRequest] Error: ", err)
+    if (userId) await removeUnattachedFiles(userId, uploaded)
     return { ok: false, error: err.message }
   }
 }
@@ -407,8 +456,11 @@ export async function cancelStudentRequest(
     revalidatePath("/facilitator/my-students")
 
     // trigger email for withdrawn/canceled student request
-    await notifyAdviserOnAppealCanceled(appealId).catch(console.error)
-    await notifyAdviserOnAppealCanceledPush(appealId).catch(console.error)
+    notifyAfterResponse(
+      "withdrawn request",
+      () => notifyAdviserOnAppealCanceled(appealId),
+      () => notifyAdviserOnAppealCanceledPush(appealId)
+    )
     
     return { ok: true, data: null }
   } catch (err: any) {

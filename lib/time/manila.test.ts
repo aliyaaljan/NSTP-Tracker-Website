@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import {
   addDaysToKey,
+  dateKeyLabel,
   daysBetweenKeys,
   manilaClock,
   manilaDate,
@@ -164,5 +165,13 @@ describe("calendar date keys", () => {
     expect(daysBetweenKeys("2026-12-11", "2026-12-11")).toBe(0)
     expect(daysBetweenKeys("2026-12-11", "2026-12-01")).toBe(-10)
     expect(daysBetweenKeys("2026-12-31", "2027-01-01")).toBe(1)
+  })
+
+  it("dateKeyLabel formats a calendar date and rejects bad input", () => {
+    expect(dateKeyLabel("2026-12-14")).toBe("Dec 14, 2026")
+    expect(dateKeyLabel("2027-01-01")).toBe("Jan 1, 2027")
+    expect(dateKeyLabel("2026-13-40")).toBe("")
+    expect(dateKeyLabel("")).toBe("")
+    expect(dateKeyLabel(null)).toBe("")
   })
 })

@@ -12,6 +12,7 @@
 
 import {
   addDaysToKey,
+  dateKeyLabel,
   manilaDate,
   manilaDateTime,
   manilaDayStart,
@@ -346,6 +347,9 @@ interface SanitizePayload {
 /** A `time` column value ("23:59:00"), which is not a timestamp. */
 const TIME_OF_DAY = /^\d{1,2}:\d{2}(:\d{2})?$/
 
+/** A `date` column value ("2026-12-14"): no time, no zone. */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
 /** Columns whose derived field label would read badly. */
 const FIELD_LABELS: Record<string, string> = {
   "section.daily_cutoff_time": "daily cutoff",
@@ -356,6 +360,8 @@ const FIELD_LABELS: Record<string, string> = {
   "attendance_session.started_at": "time-in",
   "attendance_session.ended_at": "time-out",
   "attendance_session.duration_minute": "duration",
+  "enrollment.leader_role_expires_at": "leader role valid until",
+  "appeal.leader_role_expires_at": "valid until",
 }
 
 /** A stored value as text: yes/no for booleans; lists and objects never print "[object Object]". */
@@ -458,6 +464,10 @@ export function sanitizeLogSummary(payload: SanitizePayload): string {
         if (TIME_OF_DAY.test(rawOld) || TIME_OF_DAY.test(rawNew)) {
           if (rawOld) oldVal = formatSectionCutoffDisplay(rawOld)
           if (rawNew) newVal = formatSectionCutoffDisplay(rawNew)
+        } else if (DATE_ONLY.test(rawOld) || DATE_ONLY.test(rawNew)) {
+          // calendar dates (leader Valid Until, form due dates)
+          if (rawOld) oldVal = dateKeyLabel(rawOld) || rawOld
+          if (rawNew) newVal = dateKeyLabel(rawNew) || rawNew
         } else if (
           field.endsWith("_at") ||
           field.includes("time") ||

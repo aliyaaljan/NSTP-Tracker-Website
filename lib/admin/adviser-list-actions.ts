@@ -45,6 +45,7 @@ import {
   type ReassignClassOutcome,
 } from "@/lib/admin/class-reassign"
 import {
+  deleteOperationalUserRows,
   getAdviserDeleteImpact,
   isForeignKeyViolation,
   type DeleteImpact,
@@ -573,8 +574,7 @@ export async function hardDeleteAdviser(
     }
   }
 
-  // login_session has no cascade (operational rows) — clear it first.
-  await service.from("login_session").delete().eq("app_user_id", adviserUserId)
+  await deleteOperationalUserRows(service, adviserUserId)
 
   // app_user row first, auth user second (no FK between them). If the row is
   // already gone (retry after a half-completed delete), skip straight to auth.

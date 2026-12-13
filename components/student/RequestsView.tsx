@@ -137,7 +137,7 @@ interface RequestItem {
     | "Canceled"
   type: string
   body: string
-  note: string
+  resolutionNote?: string | null
   date: string
   lastEdited?: string | null
   attachments?: { storage_path: string; file_name: string }[]
@@ -2380,22 +2380,36 @@ function RequestsViewContent() {
                           </div>
                         )}
 
-                      <div
-                        className="request-note-box"
-                        style={{
-                          marginTop: 5,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          background: "#F6F5EF",
-                          padding: "7px 12px",
-                          borderRadius: 12,
-                          fontSize: 13,
-                          color: C.textMuted,
-                        }}
-                      >
-                        {request.note}
-                      </div>
+                      {request.resolutionNote && (
+                        <div
+                          className="request-note-box"
+                          style={{
+                            marginTop: 5,
+                            display: "inline-block",
+                            maxWidth: "100%",
+                            background: "#F6F5EF",
+                            padding: "7px 12px",
+                            borderRadius: 12,
+                            fontSize: 13,
+                            color: C.textMuted,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: "-webkit-box",
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: "vertical",
+                              overflow: "hidden",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            <span style={{ fontWeight: 700, color: C.textDark }}>
+                              Facilitator&apos;s note:
+                            </span>{" "}
+                            {request.resolutionNote}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )
                 })
@@ -3122,6 +3136,38 @@ function RequestsViewContent() {
                 scrollbarColor: "#CFCFCB transparent",
               }}
             >
+              {selectedRequest.resolutionNote && (
+                <div style={{ marginBottom: 16 }}>
+                  <label
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "#6B7280",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.6px",
+                      display: "block",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Facilitator&apos;s note
+                  </label>
+                  <div
+                    style={{
+                      padding: "10px 14px",
+                      borderRadius: 8,
+                      background: "#F6F5EF",
+                      color: C.textDark,
+                      fontSize: 14,
+                      lineHeight: 1.5,
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {selectedRequest.resolutionNote}
+                  </div>
+                </div>
+              )}
+
               <label
                 style={{
                   fontSize: 11,

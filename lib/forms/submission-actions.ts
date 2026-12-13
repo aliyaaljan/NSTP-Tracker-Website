@@ -14,6 +14,7 @@ import {
   notifyStudentOnSubmissionReviewed,
 } from "@/lib/email/notifications"
 import { notifyAdviserOnSubmissionPush, notifyStudentOnSubmissionReviewedPush } from "../push/notifications"
+import { notifyAfterResponse } from "@/lib/notifications/after-response"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -192,10 +193,12 @@ export async function submitForm(
       await deleteFormFile(oldStoragePath)
     }
 
-    await notifyAdviserOnSubmission(
-      (submission as any).form_submission_id
-    ).catch(console.error)
-    await notifyAdviserOnSubmissionPush((submission as any).form_submission_id).catch(console.error)
+    const submittedId = (submission as any).form_submission_id as string
+    notifyAfterResponse(
+      "form submitted",
+      () => notifyAdviserOnSubmission(submittedId),
+      () => notifyAdviserOnSubmissionPush(submittedId)
+    )
 
     return { ok: true, data: submission as FormSubmission }
   } catch (err) {
@@ -602,10 +605,11 @@ export async function reviewSubmission(
       return { ok: false, error: "Failed to review submission" }
     }
 
-    await notifyStudentOnSubmissionReviewed(submissionId, decision).catch(
-      console.error
+    notifyAfterResponse(
+      "form reviewed",
+      () => notifyStudentOnSubmissionReviewed(submissionId, decision),
+      () => notifyStudentOnSubmissionReviewedPush(submissionId, decision)
     )
-    await notifyStudentOnSubmissionReviewedPush(submissionId, decision).catch(console.error)
 
     return { ok: true, data: updated as FormSubmission }
   } catch (err) {
@@ -837,10 +841,12 @@ export async function saveDriveSubmission(
       }
     }
 
-    await notifyAdviserOnSubmission(
-      (submission as any).form_submission_id
-    ).catch(console.error)
-    await notifyAdviserOnSubmissionPush((submission as any).form_submission_id).catch(console.error)
+    const submittedId = (submission as any).form_submission_id as string
+    notifyAfterResponse(
+      "form submitted",
+      () => notifyAdviserOnSubmission(submittedId),
+      () => notifyAdviserOnSubmissionPush(submittedId)
+    )
 
     return { ok: true, data: submission as FormSubmission }
   } catch (err) {

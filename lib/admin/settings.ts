@@ -202,6 +202,11 @@ function isTermSemesterCode(value: string): value is TermSemesterCode {
   return value === "first" || value === "second" || value === "midyear"
 }
 
+/** True once Manila's today is after the term's last day (calendar keys compare as strings). */
+export function isTermPastEnd(endDateKey: string | null | undefined, todayKey: string): boolean {
+  return !!endDateKey && /^\d{4}-\d{2}-\d{2}$/.test(endDateKey) && todayKey > endDateKey
+}
+
 export function mapTermToAcademicConfig(
   term: TermDbRow,
   requiredNstpHours: number = 60

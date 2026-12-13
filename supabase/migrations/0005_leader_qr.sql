@@ -728,20 +728,16 @@ revoke execute on function public.attendance_session_details(uuid) from authenti
 
 -- ============================================================
 -- 3. get_leader_section_dashboard() → table
---    Roster + progress stats for the caller's led section.
+--    The caller's led class roster: names, student numbers, QR/scan state.
+--    No hours or progress: a leader is a fellow student (Concern 2 Step 7b,
+--    2026-12-13; it used to return every classmate's hours and on-track counts).
 --    Uses auth.uid() — no trusted params accepted.
 -- ============================================================
+drop function if exists public.get_leader_section_dashboard();
 create or replace function public.get_leader_section_dashboard()
 returns table (
-  section_id        uuid,
-  section_name      text,
-  course_code       text,
-  required_hours    int,
-  total_students    bigint,
-  on_track          bigint,
-  at_risk           bigint,
-  has_open_session  bigint,
-  students          jsonb
+  section_id uuid,
+  students   jsonb
 )
 language plpgsql stable security definer
 set search_path = public, pg_temp as $$
@@ -749,19 +745,15 @@ declare
   v_section_id       uuid;
   v_active_status_id uuid;
   v_open_status_id   uuid;
-  v_closed_status_id uuid;
-  v_corrected_status_id uuid;
 begin
   select enrollment_status_id         into v_active_status_id from public.enrollment_status         where code = 'active';
   select attendance_session_status_id into v_open_status_id   from public.attendance_session_status where code = 'open';
-  select attendance_session_status_id into v_closed_status_id from public.attendance_session_status where code = 'closed';
-  select attendance_session_status_id into v_corrected_status_id from public.attendance_session_status where code = 'corrected';
 
   -- Resolve the one active section the caller leads
   select e.section_id into v_section_id
   from   public.enrollment e
-  where  e.student_user_id     = auth.uid()
-    and  e.is_student_leader   = true
+  where  e.student_user_id      = auth.uid()
+    and  e.is_student_leader    = true
     and  e.enrollment_status_id = v_active_status_id
   limit 1;
 
@@ -771,54 +763,24 @@ begin
 
   return query
   select
-    s.section_id,
-    public.class_label(s.course_code, au.full_name, t.school_year) as section_name,
-    s.course_code,
-    s.required_hour_total                                         as required_hours,
-    count(e.enrollment_id)                                        as total_students,
-    count(e.enrollment_id) filter (
-      where coalesce(hrs.minutes_rendered, 0) >= s.required_hour_total * 60 * 0.5
-    )                                                             as on_track,
-    count(e.enrollment_id) filter (
-      where coalesce(hrs.minutes_rendered, 0) < s.required_hour_total * 60 * 0.5
-    )                                                             as at_risk,
-    count(e.enrollment_id) filter (
-      where open_sess.attendance_session_id is not null
-    )                                                             as has_open_session,
-    jsonb_agg(
+    v_section_id,
+    coalesce(jsonb_agg(
       jsonb_build_object(
         'enrollment_id',    e.enrollment_id,
         'name',             u.full_name,
         'student_number',   u.student_number,
-        'minutes_rendered', coalesce(hrs.minutes_rendered, 0),
-        'pct',              round(
-                              coalesce(hrs.minutes_rendered, 0)::numeric
-                              / nullif(s.required_hour_total * 60, 0) * 100,
-                              1
-                            ),
         'has_open_session', open_sess.attendance_session_id is not null,
         'generated_at',     qct.generated_at,
         'scanned_at',       open_sess.started_at
       )
       order by u.full_name
-    )                                                             as students
-  from        public.section s
-  join        public.app_user au on au.app_user_id = s.adviser_user_id
-  join        public.term t on t.term_id = s.term_id
-  join        public.enrollment e
-    on        e.section_id           = s.section_id
-    and       e.enrollment_status_id = v_active_status_id
-  join        public.app_user u on u.app_user_id = e.student_user_id
-  left join lateral (
-    select coalesce(sum(sess.duration_minute), 0)::int as minutes_rendered
-    from   public.attendance_session sess
-    where  sess.enrollment_id               = e.enrollment_id
-      and  sess.attendance_session_status_id in (v_closed_status_id, v_corrected_status_id)
-  ) hrs on true
+    ), '[]'::jsonb)
+  from      public.enrollment e
+  join      public.app_user u on u.app_user_id = e.student_user_id
   left join lateral (
     select sess.attendance_session_id, sess.started_at
     from   public.attendance_session sess
-    where  sess.enrollment_id               = e.enrollment_id
+    where  sess.enrollment_id                = e.enrollment_id
       and  sess.attendance_session_status_id = v_open_status_id
     limit 1
   ) open_sess on true
@@ -827,8 +789,8 @@ begin
     from   public.qr_current_token qc
     where  qc.enrollment_id = e.enrollment_id
   ) qct on true
-  where s.section_id = v_section_id
-  group by s.section_id, au.full_name, s.course_code, s.required_hour_total, t.school_year;
+  where e.section_id           = v_section_id
+    and e.enrollment_status_id = v_active_status_id;
 end;
 $$;
 
@@ -2634,45 +2596,6 @@ create or replace trigger trg_attendance_session_student_signal
   for each row
   execute function public.notify_student_session_change();
 
--- sync_active_term — daily 00:00 Manila (cron sync-active-term-daily): makes the
--- term whose start/end covers today (Manila) the active one. Captured from live
--- 2026-12-13.
-create or replace function public.sync_active_term()
-returns void
-language plpgsql
-security definer
-set search_path = public, pg_temp
-as $function$
-declare
-  v_today date := (now() at time zone 'Asia/Manila')::date;
-  v_matching_term_id uuid;
-begin
-  select term_id
-    into v_matching_term_id
-    from public.term
-   where start_date is not null
-     and end_date is not null
-     and v_today between start_date and end_date
-   order by start_date desc
-   limit 1;
-
-  if v_matching_term_id is null then
-    return;
-  end if;
-
-  if exists (
-    select 1 from public.term
-     where term_id = v_matching_term_id and is_active = true
-  ) then
-    return;
-  end if;
-
-  update public.term set is_active = false where is_active = true;
-  update public.term set is_active = true  where term_id = v_matching_term_id;
-end;
-$function$;
-revoke execute on function public.sync_active_term() from public, anon, authenticated;
-
 -- pg_cron jobs (Concern 2 Step 5). Idempotent: cron.schedule() upserts by job name.
 -- * automatic-cut-off-sessions: every minute, so an open session is voided within a
 --   second of its class's daily cutoff (Business Rule #1). Cron fires at :00 and
@@ -2684,7 +2607,7 @@ revoke execute on function public.sync_active_term() from public, anon, authenti
 --   per-minute job adds 1,440 rows a day. Daily at 03:30 Manila (19:30 UTC): the
 --   per-minute job's succeeded runs older than 2 days, everything else (failures,
 --   daily jobs) older than 30 days.
--- * sync-active-term-daily: 00:00 Manila (16:00 UTC), select sync_active_term().
+-- * sync-active-term-daily: removed 2026-12-13 (Step 7b); unscheduled here if present.
 -- * revert-expired-leaders: 00:01 Manila (16:01 UTC). Ends the leader role of
 --   enrollments whose Valid Until is before today (Manila). Captured from live
 --   2026-12-13; live ran it at 08:01 Manila against the UTC date.
@@ -2702,8 +2625,7 @@ begin
               and d.jobid = (select jobid from cron.job where jobname = 'automatic-cut-off-sessions')
               and coalesce(d.end_time, d.start_time) < now() - interval '2 days');
     $cmd$);
-    perform cron.schedule('sync-active-term-daily', '0 16 * * *',
-                          'select public.sync_active_term();');
+    perform cron.unschedule(j.jobid) from cron.job j where j.jobname = 'sync-active-term-daily';
     perform cron.schedule('revert-expired-leaders', '1 16 * * *', $cmd$
       update public.enrollment
          set is_student_leader = false,
@@ -2713,6 +2635,12 @@ begin
     $cmd$);
   end if;
 end $$;
+
+-- sync_active_term() (a live-only daily term auto-switch, captured in Step 7) was
+-- removed 2026-12-13 (Concern 2 Step 7b): it skipped the Settings close-out
+-- (Business Rule #7) and undid an early manual switch at midnight. The active
+-- term changes only in Admin → Settings.
+drop function if exists public.sync_active_term();
 
 -- ---------------------------------------------------------------------------
 -- Realtime Broadcast authorization: private channels are owner-only.

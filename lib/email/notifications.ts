@@ -1,6 +1,7 @@
+import "server-only"
 import nodemailer from "nodemailer"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
-import { checkNotificationPreference } from "../settings/NotificationPreferences"
+import { wantsNotification } from "@/lib/notifications/preferences"
 
 // SMTP congiguration
 const transporter = nodemailer.createTransport({
@@ -106,11 +107,10 @@ export async function notifyAdviserOnAppeal(appealId: string) {
   const studentName = (appeal.enrollment as any).app_user.full_name
   const adviserId = (appeal.enrollment as any).section.adviser_user_id
 
+  if (!(await wantsNotification(adviserId, "email"))) return
+
   const adviserEmail = await getUserEmail(adviserId)
   if (!adviserEmail) return
-
-  const emailEnabled = await checkNotificationPreference(adviserId, "email")
-  if (!emailEnabled) return
 
   await sendMailSafe(
     adviserEmail,
@@ -138,14 +138,10 @@ export async function notifyStudentOnAppealResolved(
 
   if (!appeal) return
 
+  if (!(await wantsNotification(appeal.requester_user_id, "email"))) return
+
   const studentEmail = await getUserEmail(appeal.requester_user_id)
   if (!studentEmail) return
-
-  const emailEnabled = await checkNotificationPreference(
-    appeal.requester_user_id,
-    "email"
-  )
-  if (!emailEnabled) return
 
   await sendMailSafe(
     studentEmail,
@@ -183,11 +179,10 @@ export async function notifyAdviserOnSubmission(submissionId: string) {
   const studentName = (sub.enrollment as any).app_user.full_name
   const adviserId = (sub.enrollment as any).section.adviser_user_id
 
+  if (!(await wantsNotification(adviserId, "email"))) return
+
   const adviserEmail = await getUserEmail(adviserId)
   if (!adviserEmail) return
-
-  const emailEnabled = await checkNotificationPreference(adviserId, "email")
-  if (!emailEnabled) return
 
   await sendMailSafe(
     adviserEmail,
@@ -223,11 +218,10 @@ export async function notifyStudentOnSubmissionReviewed(
   const formTitle = (sub.form_requirement as any).title
   const studentId = (sub.enrollment as any).student_user_id
 
+  if (!(await wantsNotification(studentId, "email"))) return
+
   const studentEmail = await getUserEmail(studentId)
   if (!studentEmail) return
-
-  const emailEnabled = await checkNotificationPreference(studentId, "email")
-  if (!emailEnabled) return
 
   await sendMailSafe(
     studentEmail,
@@ -262,11 +256,10 @@ export async function notifyAdviserOnAppealCanceled(appealId: string) {
     const studentName = (appeal.enrollment as any).app_user.full_name
     const adviserId = (appeal.enrollment as any).section.adviser_user_id
 
+    if (!(await wantsNotification(adviserId, "email"))) return
+
     const adviserEmail = await getUserEmail(adviserId)
     if (!adviserEmail) return
-
-    const emailEnabled = await checkNotificationPreference(adviserId, "email")
-    if (!emailEnabled) return
 
     await sendMailSafe(
       adviserEmail,
