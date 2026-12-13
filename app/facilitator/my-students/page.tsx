@@ -1589,7 +1589,7 @@ function MyStudentsContent() {
 
   function requestTypeStyle(type: string): { bg: string; color: string } {
     const map: Record<string, { bg: string; color: string }> = {
-      "Excused Absence": { bg: "#FEF3C7", color: "#92400E" },
+      "Transport Reimbursement": { bg: "#FEF3C7", color: "#92400E" },
       "Hour Adjustment": { bg: "#DBEAFE", color: "#1E40AF" },
       "Form Submission": { bg: "#FCE7F3", color: "#9D174D" },
       Others: { bg: "#F3F4F6", color: "#374151" },

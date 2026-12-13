@@ -123,6 +123,56 @@ alter table app_user enable row level security;
 create policy app_user_read on app_user for select to authenticated
   using (app_user_id = (select auth.uid()) or public.app_is_admin() or public.app_advises_user(app_user_id));
 
+-- Users may change only their own notification preferences (Profile toggles,
+-- lib/settings/NotificationPreferences.ts, user-context client). Three layers:
+-- column grant (only these two columns), own-row policy, and a trigger that
+-- refuses any other column change. Captured from live 2026-12-13 (Concern 2
+-- Step 7); search_path pinned, EXECUTE revoked (trigger-only).
+create or replace function public.enforce_notification_prefs_only_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+BEGIN
+  IF (
+    NEW.role_id IS DISTINCT FROM OLD.role_id OR
+    NEW.email IS DISTINCT FROM OLD.email OR
+    NEW.full_name IS DISTINCT FROM OLD.full_name OR
+    NEW.student_number IS DISTINCT FROM OLD.student_number OR
+    NEW.sais_id IS DISTINCT FROM OLD.sais_id OR
+    NEW.is_active IS DISTINCT FROM OLD.is_active OR
+    NEW.college_id IS DISTINCT FROM OLD.college_id OR
+    NEW.nstp_component_id IS DISTINCT FROM OLD.nstp_component_id OR
+    NEW.partnership_type IS DISTINCT FROM OLD.partnership_type OR
+    NEW.avatar_url IS DISTINCT FROM OLD.avatar_url OR
+    NEW.app_user_id IS DISTINCT FROM OLD.app_user_id OR
+    NEW.created_at IS DISTINCT FROM OLD.created_at
+  ) THEN
+    RAISE EXCEPTION 'Only email_notifications_enabled and push_notifications_enabled can be updated by this policy';
+  END IF;
+
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$function$;
+revoke execute on function public.enforce_notification_prefs_only_update() from public, anon, authenticated;
+
+create or replace trigger trg_enforce_notification_prefs_only_update
+  before update on public.app_user
+  for each row
+  when (auth.role() = 'authenticated')
+  execute function public.enforce_notification_prefs_only_update();
+
+drop policy if exists app_user_update_own_notification_prefs on app_user;
+create policy app_user_update_own_notification_prefs on app_user for update to authenticated
+  using ((select auth.uid()) = app_user_id)
+  with check ((select auth.uid()) = app_user_id);
+
+-- Revoking the table privilege also revokes column privileges, so revoke first.
+revoke update on public.app_user from authenticated;
+grant update (email_notifications_enabled, push_notifications_enabled) on public.app_user to authenticated;
+
 alter table term enable row level security;
 create policy term_read on term for select to authenticated using (true);
 
@@ -267,6 +317,66 @@ create policy appeal_attachment_delete_own_pending on appeal_attachment for dele
   ));
 
 -- ============================================================
+-- Storage: request attachments. Private bucket, 500 KB, images/PDF/Word.
+-- Files live under <student uid>/…; the student manages their own folder
+-- (delete only while the request is pending); the class facilitator and
+-- admins read through appeal_attachment. Captured from live 2026-12-13.
+-- ============================================================
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'request-attachments', 'request-attachments', false, 512000,
+  array[
+    'image/png', 'image/jpeg', 'image/webp',
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ]
+)
+on conflict (id) do nothing;
+
+drop policy if exists "Students can upload attachments to own folder" on storage.objects;
+create policy "Students can upload attachments to own folder" on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'request-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Students can view attachments in own folder" on storage.objects;
+create policy "Students can view attachments in own folder" on storage.objects
+  for select to authenticated
+  using (bucket_id = 'request-attachments' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "Students can delete attachments on pending appeals" on storage.objects;
+create policy "Students can delete attachments on pending appeals" on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'request-attachments'
+    and (storage.foldername(name))[1] = auth.uid()::text
+    and exists (
+      select 1
+      from public.appeal_attachment aa
+      join public.appeal a          on a.appeal_id = aa.appeal_id
+      join public.appeal_status ast on ast.appeal_status_id = a.appeal_status_id
+      where aa.storage_path = objects.name
+        and ast.code = 'pending'
+    )
+  );
+
+drop policy if exists "Advisers and facilitators can view attachments" on storage.objects;
+create policy "Advisers and facilitators can view attachments" on storage.objects
+  for select to authenticated
+  using (
+    bucket_id = 'request-attachments'
+    and exists (
+      select 1
+      from public.appeal_attachment aa
+      join public.appeal a       on a.appeal_id = aa.appeal_id
+      join public.enrollment e   on e.enrollment_id = a.enrollment_id
+      join public.section sec    on sec.section_id = e.section_id
+      where aa.storage_path = objects.name
+        and (sec.adviser_user_id = auth.uid() or public.app_is_admin())
+    )
+  );
+
+-- ============================================================
 -- Forms — global (section_id null) visible to all; section forms scoped
 -- ============================================================
 alter table form enable row level security;
@@ -281,6 +391,24 @@ create policy login_session_read on login_session for select to authenticated
   using (app_user_id = (select auth.uid()) or public.app_is_admin());
 -- login_session_revoke intentionally omitted: revocation goes through the service role in
 -- lib/auth/session.ts revokeLoginSession(), not a direct client UPDATE.
+
+-- ============================================================
+-- Web push subscriptions — owner only (app/api/push/subscribe, user client;
+-- lib/push/sendPush.ts uses the service role). Captured from live 2026-12-13.
+-- ============================================================
+alter table push_subscription enable row level security;
+drop policy if exists push_subscription_select_own on push_subscription;
+drop policy if exists push_subscription_insert_own on push_subscription;
+drop policy if exists push_subscription_update_own on push_subscription;
+drop policy if exists push_subscription_delete_own on push_subscription;
+create policy push_subscription_select_own on push_subscription for select to authenticated
+  using ((select auth.uid()) = app_user_id);
+create policy push_subscription_insert_own on push_subscription for insert to authenticated
+  with check ((select auth.uid()) = app_user_id);
+create policy push_subscription_update_own on push_subscription for update to authenticated
+  using ((select auth.uid()) = app_user_id) with check ((select auth.uid()) = app_user_id);
+create policy push_subscription_delete_own on push_subscription for delete to authenticated
+  using ((select auth.uid()) = app_user_id);
 
 -- ============================================================
 -- Role change audit — target sees own; admin sees all

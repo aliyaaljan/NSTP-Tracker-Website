@@ -1937,6 +1937,11 @@ end;
 $function$;
 
 -- get_students_stats — per-section completion + pending-request counts
+-- 'pending' is the live open-appeal code; 'open' kept as a superset so a
+-- fresh migration DB (which seeds 'open') counts the same appeals. See the
+-- appeal_status seed drift note.
+-- Captured from live 2026-12-13: In Progress = some hours but not done, the same
+-- rule as My Students' list filter.
 create or replace function public.get_students_stats(p_adviser_user_id uuid)
 returns table(section_id uuid, section_name text, total integer, completed integer, in_progress integer, pending_request integer)
 language plpgsql stable security definer
@@ -1958,20 +1963,17 @@ begin
       e.section_id,
       coalesce(sum(att.duration_minute), 0) as total_minutes
     from enrollment e
-    left join attendance_session att on att.enrollment_id = e.enrollment_id
-    where (att.attendance_session_status_id is null
-           or att.attendance_session_status_id not in (
-             select attendance_session_status_id from attendance_session_status
-             where code in ('voided', 'open')
-           ))
-      and e.enrollment_status_id = (
+    left join attendance_session att
+      on att.enrollment_id = e.enrollment_id
+      and att.attendance_session_status_id not in (
+            select attendance_session_status_id from attendance_session_status
+            where code in ('voided', 'open', 'under_appeal')
+          )
+    where e.enrollment_status_id = (
             select enrollment_status_id from enrollment_status where code = 'active'
           )
     group by e.enrollment_id, e.section_id
   ),
-  -- 'pending' is the live open-appeal code; 'open' kept as a superset so a
-  -- fresh migration DB (which seeds 'open') counts the same appeals. See the
-  -- appeal_status seed drift note.
   pending_requests as (
     select
       e.section_id,
@@ -1989,8 +1991,8 @@ begin
       s.section_id,
       public.class_label(s.course_code, v_adviser_name, t.school_year) as section_name,
       count(sm.enrollment_id)::integer as total,
-      count(sm.enrollment_id) filter (where sm.total_minutes::numeric >= s.required_hour_total*60)::integer as completed,
-      count(sm.enrollment_id) filter (where sm.total_minutes::numeric < s.required_hour_total*60)::integer as in_progress,
+      count(sm.enrollment_id) filter (where sm.total_minutes::numeric >= s.required_hour_total * 60)::integer as completed,
+      count(sm.enrollment_id) filter (where sm.total_minutes::numeric > 0 and sm.total_minutes::numeric < s.required_hour_total * 60)::integer as in_progress,
       coalesce(max(pa.pending), 0)::integer as pending_request
     from section s
     join student_minutes sm on sm.section_id = s.section_id
@@ -2242,16 +2244,20 @@ $function$;
 
 -- update_student_role — toggle is_student_leader for a student in the caller's section.
 --
--- Captured 2026-07 against live drift: this RPC existed on the DB with no
--- migration file backing it and NO caller guard at all — p_adviser_user_id
--- was a fully client-trusted parameter, so any authenticated user (including
--- a student) could toggle ANY enrollment's leader flag by passing an
--- arbitrary adviser id alongside it. The p_adviser_user_id = auth.uid() OR
--- app_is_admin() check below is the same pattern used by every other
--- adviser-scoped RPC in this file; app/facilitator/my-students/page.tsx
--- already only ever passes the caller's own uid, so this is a pure
--- hardening fix with no behavior change for legitimate callers.
-create or replace function public.update_student_role(p_adviser_user_id uuid, p_enrollment_id uuid)
+-- update_student_role — Make / Remove class leader (toggle) with an optional
+-- "Valid Until" (p_leader_role_expires_at; kept only when the student BECOMES
+-- a leader, cleared on removal; revert-expired-leaders cron ends it).
+-- 2026-12-13 (Concern 2 Step 7): live had grown the 3rd parameter but lost
+-- the caller guard and pinned search_path, and anon could execute it (anyone
+-- with the anon key could toggle any enrollment). Guard restored. Callers:
+-- app/facilitator/my-students/page.tsx (own uid), and
+-- lib/admin/student-requests-actions.ts (admin, passes via app_is_admin()).
+drop function if exists public.update_student_role(uuid, uuid);
+create or replace function public.update_student_role(
+  p_adviser_user_id uuid,
+  p_enrollment_id uuid,
+  p_leader_role_expires_at date default null
+)
 returns void
 language plpgsql
 security definer
@@ -2273,7 +2279,11 @@ begin
   end if;
 
   update enrollment e
-  set is_student_leader = not is_student_leader
+  set is_student_leader = not e.is_student_leader,
+      leader_role_expires_at = case
+        when not e.is_student_leader then p_leader_role_expires_at
+        else null
+      end
   from section sec
   where e.enrollment_id = p_enrollment_id
     and e.section_id = sec.section_id
@@ -2298,7 +2308,7 @@ begin
     'public.get_students_stats(uuid)',
     'public.get_my_students(uuid)',
     'public.update_attendance_session(uuid, uuid, date, time, time, uuid, text)',
-    'public.update_student_role(uuid, uuid)'
+    'public.update_student_role(uuid, uuid, date)'
   ] loop
     execute format('revoke execute on function %s from public;', fn);
     execute format('revoke execute on function %s from anon;', fn);
@@ -2323,6 +2333,21 @@ begin
       and tablename = 'attendance_session'
   ) then
     alter publication supabase_realtime drop table public.attendance_session;
+  end if;
+end $$;
+
+-- appeal stays in supabase_realtime: components/student/RequestsView.tsx listens
+-- with postgres_changes (RLS-scoped to the student's own requests). No other
+-- table is published: facilitators get trigger broadcasts on adviser:<uid>.
+-- (enrollment / form_requirement / form_submission were removed 2026-12-13.)
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'appeal'
+     ) then
+    alter publication supabase_realtime add table public.appeal;
   end if;
 end $$;
 
@@ -2609,6 +2634,45 @@ create or replace trigger trg_attendance_session_student_signal
   for each row
   execute function public.notify_student_session_change();
 
+-- sync_active_term — daily 00:00 Manila (cron sync-active-term-daily): makes the
+-- term whose start/end covers today (Manila) the active one. Captured from live
+-- 2026-12-13.
+create or replace function public.sync_active_term()
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_today date := (now() at time zone 'Asia/Manila')::date;
+  v_matching_term_id uuid;
+begin
+  select term_id
+    into v_matching_term_id
+    from public.term
+   where start_date is not null
+     and end_date is not null
+     and v_today between start_date and end_date
+   order by start_date desc
+   limit 1;
+
+  if v_matching_term_id is null then
+    return;
+  end if;
+
+  if exists (
+    select 1 from public.term
+     where term_id = v_matching_term_id and is_active = true
+  ) then
+    return;
+  end if;
+
+  update public.term set is_active = false where is_active = true;
+  update public.term set is_active = true  where term_id = v_matching_term_id;
+end;
+$function$;
+revoke execute on function public.sync_active_term() from public, anon, authenticated;
+
 -- pg_cron jobs (Concern 2 Step 5). Idempotent: cron.schedule() upserts by job name.
 -- * automatic-cut-off-sessions: every minute, so an open session is voided within a
 --   second of its class's daily cutoff (Business Rule #1). Cron fires at :00 and
@@ -2620,8 +2684,12 @@ create or replace trigger trg_attendance_session_student_signal
 --   per-minute job adds 1,440 rows a day. Daily at 03:30 Manila (19:30 UTC): the
 --   per-minute job's succeeded runs older than 2 days, everything else (failures,
 --   daily jobs) older than 30 days.
--- Live-only jobs not captured yet (Concern 2 Step 7): sync-active-term-daily,
--- revert-expired-leaders.
+-- * sync-active-term-daily: 00:00 Manila (16:00 UTC), select sync_active_term().
+-- * revert-expired-leaders: 00:01 Manila (16:01 UTC). Ends the leader role of
+--   enrollments whose Valid Until is before today (Manila). Captured from live
+--   2026-12-13; live ran it at 08:01 Manila against the UTC date.
+create extension if not exists pg_cron with schema pg_catalog;
+
 do $$
 begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then
@@ -2633,6 +2701,15 @@ begin
           or (d.status = 'succeeded'
               and d.jobid = (select jobid from cron.job where jobname = 'automatic-cut-off-sessions')
               and coalesce(d.end_time, d.start_time) < now() - interval '2 days');
+    $cmd$);
+    perform cron.schedule('sync-active-term-daily', '0 16 * * *',
+                          'select public.sync_active_term();');
+    perform cron.schedule('revert-expired-leaders', '1 16 * * *', $cmd$
+      update public.enrollment
+         set is_student_leader = false,
+             leader_role_expires_at = null
+       where leader_role_expires_at is not null
+         and leader_role_expires_at < (now() at time zone 'Asia/Manila')::date;
     $cmd$);
   end if;
 end $$;
@@ -2906,6 +2983,28 @@ revoke execute on function public.broadcast_form_changes() from public;
 revoke execute on function public.broadcast_form_changes() from anon, authenticated;
 revoke execute on function public.broadcast_section_reassignment() from public;
 revoke execute on function public.broadcast_section_reassignment() from anon, authenticated;
+
+-- Trigger bindings for the functions above (existed live only until 2026-12-13).
+create or replace trigger handle_appeal_broadcast
+  after insert or update or delete on public.appeal
+  for each row execute function public.broadcast_appeal_change();
+create or replace trigger handle_attendance_session_broadcast
+  after insert or update or delete on public.attendance_session
+  for each row execute function public.broadcast_attendance_session_change();
+create or replace trigger handle_enrollment_broadcast
+  after insert or update or delete on public.enrollment
+  for each row execute function public.broadcast_enrollment_change();
+create or replace trigger handle_section_broadcast
+  after insert or update or delete on public.section
+  for each row execute function public.broadcast_section_reassignment();
+-- form_requirement_broadcast / form_submission_broadcast: in 0006 (tables are created there).
+create or replace trigger trg_enforce_max_appeal_attachments
+  before insert on public.appeal_attachment
+  for each row execute function public.enforce_max_appeal_attachments();
+
+-- Only logged-in pages call this (Requests, My Students).
+revoke execute on function public.get_section_term_range(uuid) from public, anon;
+grant  execute on function public.get_section_term_range(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- get_summary: facilitator Group Summary aggregation, grouped per

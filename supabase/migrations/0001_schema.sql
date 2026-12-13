@@ -117,6 +117,8 @@ create table app_user (
   nstp_component_id uuid references nstp_component(nstp_component_id),
   partnership_type  text,
   is_active      boolean not null default true,
+  email_notifications_enabled boolean not null default true,
+  push_notifications_enabled  boolean not null default true,
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now(),
   constraint app_user_email_up_domain check (email ilike '%@up.edu.ph')
@@ -173,6 +175,7 @@ create table enrollment (
   student_classification_id uuid references student_classification(student_classification_id),
   enlistment_status_id      uuid references enlistment_status(enlistment_status_id),
   assigned_geofence_id      uuid references section_geofence(section_geofence_id),
+  leader_role_expires_at    date,  -- leader role ends after this day (Manila); null = no expiry
   joined_at            timestamptz not null default now(),
   created_at           timestamptz not null default now(),
   updated_at           timestamptz not null default now(),
@@ -317,6 +320,7 @@ create table appeal (
   -- before students could pick flags). Clearing on approval follows the
   -- facilitator's ticks, not this list (clear_session_flag_codes, 0005).
   flag_codes               text[],
+  leader_role_expires_at   date,  -- Leader Role Transfer: requested "Valid Until"
   created_at               timestamptz not null default now(),
   updated_at               timestamptz not null default now()
 );
@@ -378,6 +382,24 @@ create table login_session (
   latitude         numeric(9,6),
   longitude        numeric(9,6),
   location_label   text
+);
+
+-- Web-push subscriptions, one per browser endpoint (lib/push/*). Captured from
+-- live 2026-12-13 (Concern 2 Step 7). RLS + own-row policies in 0002.
+create table push_subscription (
+  push_subscription_id uuid primary key default gen_random_uuid(),
+  app_user_id          uuid not null references app_user(app_user_id),
+  endpoint             text not null unique,
+  p256dh               text not null,
+  auth                 text not null,
+  device_type          text,
+  browser              text,
+  os                   text,
+  user_agent           text,
+  is_active            boolean not null default true,
+  created_at           timestamptz not null default now(),
+  updated_at           timestamptz not null default now(),
+  last_used_at         timestamptz
 );
 
 create table role_change (
@@ -450,6 +472,14 @@ create index if not exists attendance_event_generated_device_idx
 create index if not exists role_change_old_role_idx         on role_change(old_role_id);
 create index if not exists role_change_new_role_idx         on role_change(new_role_id);
 create index if not exists section_status_idx               on section(section_status_id);
+
+-- Captured from live 2026-12-13 (Concern 2 Step 7).
+create index if not exists idx_app_user_fullname               on app_user(full_name);
+create index if not exists idx_attendance_event_effective_at   on attendance_event(effective_at);
+create index if not exists idx_attendance_event_type_date      on attendance_event(attendance_event_type_id, effective_at);
+create index if not exists idx_enrollment_status               on enrollment(enrollment_status_id);
+create index if not exists enrollment_assigned_geofence_id_idx on enrollment(assigned_geofence_id);
+create index if not exists push_subscription_app_user_idx      on push_subscription(app_user_id);
 
 -- At most one active term at a time
 create unique index if not exists uq_term_single_active
@@ -638,11 +668,11 @@ insert into enlistment_status (code, name) values
 on conflict (code) do nothing;
 
 insert into appeal_type (code, name) values
-  ('excused absence',     'Excused Absence'),
   ('form submission',     'Form Submission'),
   ('hour adjustment',     'Hour Adjustment'),
   ('leader role transfer','Leader Role Transfer'),
-  ('others',              'Others')
+  ('others',              'Others'),
+  ('transport reimbursement', 'Transport Reimbursement')
 on conflict (code) do nothing;
 
 insert into nstp_component (code, name) values
@@ -674,7 +704,7 @@ create table if not exists audit_field_label (
   table_name text not null,
   field_name text not null,
   label      text not null,
-  field_type text not null default 'text',
+  field_type text not null default 'text' check (field_type in ('text','timestamp','boolean','number','lookup')),
   primary key (table_name, field_name)
 );
 
@@ -683,7 +713,7 @@ create table if not exists audit_log (
   actor_user_id  uuid references app_user(app_user_id),
   table_name     text not null,
   record_id      uuid not null,
-  action         text not null,            -- INSERT | UPDATE | DELETE (TG_OP)
+  action         text not null check (action in ('INSERT','UPDATE','DELETE')),  -- TG_OP
   old_data       jsonb,
   new_data       jsonb,
   changed_fields text[],
@@ -734,6 +764,8 @@ begin
     _record_id := (to_jsonb(new) ->> (tg_table_name || '_id'))::uuid;
     _old := to_jsonb(old);
     _new := to_jsonb(new);
+    -- Exclude updated_at: the moddatetime BEFORE trigger always bumps it, so it
+    -- would appear in every UPDATE's changed_fields and clutter the readable summary.
     select array_agg(key) into _changed
     from jsonb_each(_new) n
     where n.value is distinct from (_old -> n.key)
@@ -763,8 +795,8 @@ select
   al.record_id,
   al.action,
   case al.action
-    when 'INSERT' then 'Created a new ' || coalesce(tl.label, al.table_name) || ' record'
-    when 'DELETE' then 'Deleted a '     || coalesce(tl.label, al.table_name) || ' record'
+    when 'INSERT' then 'Created a new ' || coalesce(tl.label, al.table_name) || coalesce(': ' || (al.new_data ->> 'title'), '')
+    when 'DELETE' then 'Deleted a '     || coalesce(tl.label, al.table_name) || coalesce(': ' || (al.old_data ->> 'title'), '')
     when 'UPDATE' then 'Changed ' || coalesce((
         select string_agg(
           coalesce(fl.label, cf.field_name)
@@ -828,16 +860,40 @@ create trigger trg_audit_section_update after update on section
          new.adviser_user_id, new.section_status_id))
   execute function public.fn_audit_log();
 
--- Friendly labels for the core audited tables (form_* labels seeded in 0006).
+-- Friendly labels (captured from live 2026-12-13; form_requirement/form_submission
+-- table labels are seeded in 0006).
 insert into audit_table_label (table_name, label) values
-  ('app_user',           'user'),
+  ('app_user',           'user account'),
   ('appeal',             'appeal'),
-  ('attendance_session', 'attendance session'),
+  ('attendance_session', 'attendance'),
   ('enrollment',         'enrollment'),
+  ('form',               'form'),
   ('section',            'class')
 on conflict (table_name) do nothing;
 
 insert into audit_field_label (table_name, field_name, label, field_type) values
+  ('app_user', 'email',          'email',          'text'),
+  ('app_user', 'full_name',      'name',           'text'),
+  ('app_user', 'is_active',      'active status',  'boolean'),
+  ('app_user', 'role_id',        'role',           'lookup'),
+  ('app_user', 'student_number', 'student number', 'text'),
+  ('appeal', 'appeal_status_id',   'appeal status',      'lookup'),
+  ('appeal', 'requested_time_in',  'requested time in',  'timestamp'),
+  ('appeal', 'requested_time_out', 'requested time out', 'timestamp'),
+  ('appeal', 'resolution_note',    'resolution note',    'text'),
+  ('appeal', 'resolved_at',        'resolution time',    'timestamp'),
+  ('attendance_session', 'attendance_session_status_id', 'status',        'lookup'),
+  ('attendance_session', 'duration_minute',              'duration',      'number'),
+  ('attendance_session', 'ended_at',                     'ending time',   'timestamp'),
+  ('attendance_session', 'started_at',                   'starting time', 'timestamp'),
+  ('attendance_session', 'void_reason',                  'void reason',   'text'),
+  ('enrollment', 'enrollment_status_id', 'enrollment status',   'lookup'),
+  ('enrollment', 'is_student_leader',    'student leader flag', 'boolean'),
+  ('form', 'description', 'description',   'text'),
+  ('form', 'file_name',   'file name',     'text'),
+  ('form', 'is_active',   'active status', 'boolean'),
+  ('form', 'section_id',  'section',       'lookup'),
+  ('form', 'title',       'title',         'text'),
   ('section', 'daily_cutoff_time',   'daily cutoff',   'text'),
   ('section', 'required_hour_total', 'required hours', 'number'),
   ('section', 'course_code',         'course code',    'text'),
