@@ -35,6 +35,7 @@ import { ChartStyles } from "@/components/shared/ChartModule"
 import { useAdviserBroadcast } from "@/lib/hooks/broadcastListener";
 import LoadingPage from "@/components/shared/LoadingPage"
 import FacilitatorProfilePill from "@/components/facilitator/FacilitatorProfilePill"
+import { getMyRecentActivity } from "@/lib/facilitator/recent-activity-actions"
 
 type DashboardRow = {
   section_id: string | null
@@ -128,12 +129,13 @@ export default function DashboardPage() {
     const [
       { data: dashboardData, error: dashboardError },
       { data: sectionData, error: sectionError },
-      { data: auditData, error: auditError },
+      auditData,
       { data: semData, error: semError },
     ] = await Promise.all([
       supabase.rpc("get_adviser_dashboard_data", { p_adviser_user_id: uid }),
       supabase.rpc("get_sections", { p_adviser_user_id: uid }),
-      supabase.rpc("get_adviser_recent_activity", { p_adviser_user_id: uid }),
+      // a failed server action must not take the rest of the dashboard down
+      getMyRecentActivity().catch(() => []),
       supabase.rpc("get_active_sem", { p_adviser_user_id: uid }),
     ])
     fetchActiveTermEvents(supabase).then((rows) =>
@@ -169,8 +171,7 @@ export default function DashboardPage() {
       }
     }
 
-    if (auditError) console.log(auditError)
-    if (auditData) setRecentActivity(auditData)
+    setRecentActivity(auditData)
 
     if (semError) console.error(semError)
     if (semData) setActiveSemData(semData)
@@ -215,6 +216,9 @@ export default function DashboardPage() {
   useAdviserBroadcast(supabase, {
     adviserUserId: userId,
     tables: ["appeal", "attendance_session", "enrollment"],
+    onResync: () => {
+      if (userId) fetchDashboardBundle(userId)
+    },
     onChange: (payload) => {
       if (!userId) return
 

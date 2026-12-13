@@ -17,8 +17,10 @@ import {
   parseFlagCodes,
 } from "@/lib/attendance/flag-clear"
 import { fetchFlagClearances } from "@/lib/attendance/session-detail"
+import { TIME_ORDER_ERROR, isTimeOrderRpcError } from "@/lib/attendance/session-time-order"
 import { notifyStudentOnAppealResolved } from "@/lib/email/notifications"
 import { notifyStudentOnResolutionPush } from "../push/notifications"
+import { notifyAfterResponse } from "@/lib/notifications/after-response"
 
 type ActionResult<T = void> =
   | { ok: true; data: T }
@@ -81,7 +83,7 @@ export async function getAdviserPendingRequests(): Promise<
           leader_role_expires_at,
           appeal_attachment (storage_path, file_name, content_type, file_size_byte),
           attendance_session:attendance_session_id (
-              started_at, ended_at, is_flagged, flag_reasons,
+              started_at, ended_at, is_flagged,
               attendance_session_status:attendance_session_status_id (code)
           ),
           enrollment!inner (
@@ -100,9 +102,25 @@ export async function getAdviserPendingRequests(): Promise<
 
     // Flags already cleared on the linked sessions (by this or any request, or
     // directly). The appeal list above is RLS-filtered to the caller's class.
-    const clearances = await fetchFlagClearances(
-      createSupabaseServiceClient(),
-      (appeals || []).map((app: any) => app.attendance_session_id).filter(Boolean)
+    const sessionIds = [
+      ...new Set((appeals || []).map((a: any) => a.attendance_session_id).filter(Boolean)),
+    ] as string[]
+    const service = createSupabaseServiceClient()
+    // Raw flag reasons are staff-only columns (0002_rls.sql): read them with the service
+    // role, only for the sessions of this facilitator's own (RLS-filtered) requests.
+    const [clearances, flagRes] = await Promise.all([
+      fetchFlagClearances(service, sessionIds),
+      sessionIds.length
+        ? service
+            .from("attendance_session")
+            .select("attendance_session_id, flag_reasons")
+            .in("attendance_session_id", sessionIds)
+        : Promise.resolve({ data: [], error: null }),
+    ])
+    if (flagRes.error) throw flagRes.error
+    const flagsBySession = new Map(
+      ((flagRes.data ?? []) as { attendance_session_id: string; flag_reasons: FlagReason[] | null }[])
+        .map((r) => [r.attendance_session_id, r.flag_reasons ?? []])
     )
 
     const mapped = (appeals || []).map((app: any) => {
@@ -140,7 +158,7 @@ export async function getAdviserPendingRequests(): Promise<
               startedAt: session.started_at ?? null,
               endedAt: session.ended_at ?? null,
               isFlagged: session.is_flagged ?? false,
-              flagReasons: (session.flag_reasons ?? []) as FlagReason[],
+              flagReasons: (flagsBySession.get(app.attendance_session_id) ?? []) as FlagReason[],
               statusCode: session.attendance_session_status?.code ?? null,
             }
           : null,
@@ -238,7 +256,7 @@ export async function resolveStudentRequest(
     const guard = await assertAdvisesAppeal(appealId)
     if (!guard.ok) throw new Error(guard.error)
 
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(guard.userId)
 
     const { data: currentAppeal } = await service
       .from("appeal")
@@ -281,8 +299,11 @@ export async function resolveStudentRequest(
     revalidatePath("/facilitator/dashboard")
     revalidatePath("/facilitator/my-students")
 
-    await notifyStudentOnAppealResolved(appealId, decision).catch(console.error)
-    await notifyStudentOnResolutionPush(appealId, decision).catch(console.error)
+    notifyAfterResponse(
+      "request decision",
+      () => notifyStudentOnAppealResolved(appealId, decision),
+      () => notifyStudentOnResolutionPush(appealId, decision)
+    )
 
     return {
       ok: true,
@@ -306,7 +327,7 @@ export async function approveRequestWithCorrection(
     if (!guard.ok) throw new Error(guard.error)
 
     const supabase = await createSupabaseServerClient()
-    const service = createSupabaseServiceClient()
+    const service = createSupabaseServiceClient(guard.userId)
 
     const { data: currentAppeal } = await service
       .from("appeal")
@@ -431,11 +452,10 @@ export async function approveRequestWithCorrection(
     revalidatePath("/facilitator/dashboard")
     revalidatePath("/facilitator/my-students")
 
-    await notifyStudentOnAppealResolved(appealId, "approved").catch(
-      console.error
-    )
-    await notifyStudentOnResolutionPush(appealId, "approved").catch(
-      console.error
+    notifyAfterResponse(
+      "request approved",
+      () => notifyStudentOnAppealResolved(appealId, "approved"),
+      () => notifyStudentOnResolutionPush(appealId, "approved")
     )
 
     return {
@@ -443,6 +463,7 @@ export async function approveRequestWithCorrection(
       data: { appealId, attendanceSessionId: linkedSessionId },
     }
   } catch (err: any) {
+    if (isTimeOrderRpcError(err?.message)) return { ok: false, error: TIME_ORDER_ERROR }
     return { ok: false, error: err.message }
   }
 }
@@ -452,7 +473,9 @@ export async function transitionToUnderReview(
   appealId: string
 ): Promise<ActionResult<any>> {
   try {
-    const service = createSupabaseServiceClient()
+    const guard = await assertAdvisesAppeal(appealId)
+    if (!guard.ok) return { ok: false, error: guard.error }
+    const service = createSupabaseServiceClient(guard.userId)
 
     const openStatusId = await lookupId("appeal_status", "pending")
     const reviewStatusId = await lookupId("appeal_status", "under_review")
@@ -480,8 +503,9 @@ export async function transitionToUnderReview(
 
     revalidatePath("/facilitator/dashboard")
     revalidatePath("/facilitator/my-students")
-    await notifyStudentOnResolutionPush(appealId, "under_review").catch(
-      console.error
+    notifyAfterResponse(
+      "request under review",
+      () => notifyStudentOnResolutionPush(appealId, "under_review")
     )
 
     return { ok: true, data: null }

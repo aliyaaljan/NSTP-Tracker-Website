@@ -11,7 +11,10 @@ import type {
   ReassignClassOutcome,
   ReassignSourceClass,
 } from "@/lib/admin/class-reassign"
+import { classesLeftSentence, mergeCarryOverSentence } from "@/lib/admin/merge-wording"
 import { TYPE } from "@/lib/admin-typography"
+import { facilitatorClassName } from "@/lib/shared/class-label"
+import { formatSectionCutoffDisplay } from "@/lib/shared/cutoff-time"
 
 const COLORS = {
   textDark: "#2C2C2A",
@@ -109,6 +112,12 @@ export default function ReassignClassModal({
   const target = candidates.find((c) => c.adviserUserId === targetAdviserUserId) ?? null
 
   if (!open || !sourceClass || totalClasses === 0) return null
+
+  const sourceName = facilitatorClassName(sourceClass.facilitatorName, sourceClass.classLabel)
+  const targetName = facilitatorClassName(
+    target?.fullName,
+    preview?.targetClassLabel ?? (outcome?.mode === "merged" ? outcome.summary.targetClassLabel : "")
+  )
 
   function goToNextClass() {
     setClassIndex((i) => i + 1)
@@ -292,6 +301,7 @@ export default function ReassignClassModal({
               >
                 {sourceClass.classLabel}
                 <div style={{ ...TYPE.caption, color: COLORS.textGray, fontWeight: 400, marginTop: 4 }}>
+                  {sourceClass.facilitatorName ? `${sourceClass.facilitatorName} · ` : ""}
                   {sourceClass.totalEnrollmentCount} student
                   {sourceClass.totalEnrollmentCount === 1 ? "" : "s"} total
                   {sourceClass.schoolYear ? ` · AY ${sourceClass.schoolYear}` : ""}
@@ -328,9 +338,7 @@ export default function ReassignClassModal({
               )}
               {target && target.mode === "merge" && (
                 <p style={{ ...TYPE.body, color: COLORS.textGray, margin: 0 }}>
-                  {target.fullName} already has {target.targetCourseCode} this term. Continuing
-                  will merge this class into theirs — you&apos;ll see a full preview before
-                  anything happens.
+                  {`${target.fullName} already has ${target.targetCourseCode} this term. Continuing will merge this class into theirs — you'll see a full preview before anything happens.`}
                 </p>
               )}
 
@@ -358,7 +366,7 @@ export default function ReassignClassModal({
                       {preview.moveStudentCount} student{preview.moveStudentCount === 1 ? "" : "s"}
                     </strong>{" "}
                     ({preview.activeStudentCount} active) will move into{" "}
-                    <strong>{preview.targetClassLabel}</strong>.
+                    <strong>{targetName}</strong>.
                   </div>
 
                   <div
@@ -382,29 +390,16 @@ export default function ReassignClassModal({
                       style={{ fontSize: 16, marginTop: 1, flexShrink: 0 }}
                     />
                     <span>
-                      {sourceClass.classLabel} will be removed after the merge.
-                      {preview.siteCount > 0 || preview.requirementCount > 0
-                        ? ` Its ${[
-                            preview.siteCount > 0
-                              ? `${preview.siteCount} site${preview.siteCount === 1 ? "" : "s"}`
-                              : null,
-                            preview.requirementCount > 0
-                              ? `${preview.requirementCount} form requirement${
-                                  preview.requirementCount === 1 ? "" : "s"
-                                }`
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" and ")} carry over.`
-                        : " Attendance history moves with the students."}
+                      {sourceName} will be removed after the merge.{" "}
+                      {mergeCarryOverSentence(preview.siteCount, preview.requirementCount)}
                     </span>
                   </div>
 
                   {preview.settingsDiffer && (
                     <p style={{ ...TYPE.caption, color: COLORS.textGray, margin: 0 }}>
-                      The merged class uses {preview.targetClassLabel}&apos;s settings:{" "}
+                      The merged class uses the settings of {targetName}:{" "}
                       {preview.targetRequiredHourTotal} required hours,{" "}
-                      {preview.targetDailyCutoffTime} daily cutoff.
+                      {formatSectionCutoffDisplay(preview.targetDailyCutoffTime)} daily cutoff.
                     </p>
                   )}
 
@@ -424,12 +419,13 @@ export default function ReassignClassModal({
                               ...TYPE.body,
                               color: COLORS.textDark,
                               display: "flex",
-                              alignItems: "center",
+                              alignItems: "flex-start",
                               gap: 8,
                             }}
                           >
                             <input
                               type="checkbox"
+                              style={{ flexShrink: 0, marginTop: 4 }}
                               checked={keepLeaderIds.has(l.enrollmentId)}
                               onChange={(e) => {
                                 setKeepLeaderIds((prev) => {
@@ -440,10 +436,20 @@ export default function ReassignClassModal({
                                 })
                               }}
                             />
-                            {l.fullName}
-                            <span style={{ ...TYPE.caption, color: COLORS.textGray }}>
-                              ({l.side === "source" ? sourceClass.courseCode : "current class"}{" "}
-                              leader)
+                            {/* Name and tag share a line when they fit; on a phone the tag wraps under the name. */}
+                            <span
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                alignItems: "baseline",
+                                columnGap: 8,
+                                minWidth: 0,
+                              }}
+                            >
+                              <span>{l.fullName}</span>
+                              <span style={{ ...TYPE.caption, color: COLORS.textGray }}>
+                                (leader in {l.side === "source" ? sourceName : targetName})
+                              </span>
                             </span>
                           </label>
                         ))}
@@ -475,7 +481,7 @@ export default function ReassignClassModal({
                   <span>
                     {outcome.summary.movedStudentCount} student
                     {outcome.summary.movedStudentCount === 1 ? "" : "s"} moved into{" "}
-                    {outcome.summary.targetClassLabel}.
+                    {targetName}.
                   </span>
                   {outcome.summary.mergedDuplicateNames.length > 0 && (
                     <span>
@@ -494,8 +500,7 @@ export default function ReassignClassModal({
               )}
               {hasMoreAfterThis && (
                 <p style={{ ...TYPE.caption, color: COLORS.textGray, margin: 0 }}>
-                  {totalClasses - classIndex - 1} class
-                  {totalClasses - classIndex - 1 === 1 ? "" : "es"} still need reassignment.
+                  {classesLeftSentence(totalClasses - classIndex - 1)}
                 </p>
               )}
             </div>

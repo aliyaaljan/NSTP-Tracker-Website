@@ -40,6 +40,7 @@ import {
   type SectionListStatusOption,
   type SectionListSummary,
 } from "@/lib/admin/section-list"
+import { formatSectionCutoffDisplay } from "@/lib/shared/cutoff-time"
 import {
   buildClassDimensionFilterGroups,
   matchesActiveFilters,
@@ -759,7 +760,7 @@ export default function SectionListClient({
               label="Required Hours"
               value={`${detailSection.requiredHourTotal} hours`}
             />
-            <ModalField label="Daily Cutoff" value={detailSection.dailyCutoffTime} />
+            <ModalField label="Daily Cutoff" value={formatSectionCutoffDisplay(detailSection.dailyCutoffTime)} />
           </ModalRow>
           <ModalRow>
             <ModalField label="Status">

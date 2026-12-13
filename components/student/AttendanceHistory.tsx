@@ -11,6 +11,7 @@
 // cleared), an "Explain flag"
 // shortcut while an explanation is still needed, and (full variant) a
 // "Flagged only" filter.
+// The table's Explain link may wrap in the narrow last column.
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
@@ -823,7 +824,8 @@ export default function AttendanceHistoryCard({
                           style={{
                             display: "block",
                             marginTop: 6,
-                            whiteSpace: "nowrap",
+                            whiteSpace: "normal",
+                            lineHeight: 1.3,
                             color: FLAG_TONES.flagged.text,
                             fontSize: "12.5px",
                             fontWeight: 700,

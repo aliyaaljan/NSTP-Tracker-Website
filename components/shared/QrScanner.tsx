@@ -6,7 +6,8 @@ import { recordScan } from "@/lib/attendance/qr-actions"
 import { captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
 import { playSuccessSound, playErrorSound, primeAudio } from "@/lib/attendance/sounds"
 
-const FEEDBACK_MS = 2500 // how long a scan result stays on screen
+const FEEDBACK_MS = 2500 // how long a successful scan stays on screen
+const ERROR_FEEDBACK_MS = 4000 // errors and notes are longer to read
 const DUPLICATE_WINDOW_MS = 4000 // ignore re-decodes of the same physical QR
 
 const CAMERA_STORAGE_KEY = "nstp_scanner_camera"
@@ -140,7 +141,10 @@ export function QrScanner({ onClose, onScanSuccess }: QrScannerProps) {
   const showFeedback = (fb: Feedback) => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current)
     setFeedback(fb)
-    feedbackTimerRef.current = setTimeout(() => setFeedback(null), FEEDBACK_MS)
+    feedbackTimerRef.current = setTimeout(
+      () => setFeedback(null),
+      fb?.kind === "success" ? FEEDBACK_MS : ERROR_FEEDBACK_MS
+    )
   }
 
   const processDecodedToken = async (decodedText: string) => {
@@ -427,7 +431,12 @@ export function QrScanner({ onClose, onScanSuccess }: QrScannerProps) {
                     fontWeight: 700,
                     fontSize: "13px",
                     fontFamily: "'Montserrat', sans-serif",
-                    whiteSpace: "nowrap",
+                    // wraps inside the camera view, so long messages stay readable on phones
+                    width: "max-content",
+                    maxWidth: "calc(100% - 32px)",
+                    boxSizing: "border-box",
+                    textAlign: "center",
+                    lineHeight: 1.4,
                     boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
                     border: `1.5px solid ${feedbackColor}`,
                   }}

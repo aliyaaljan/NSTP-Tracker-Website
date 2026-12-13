@@ -2,6 +2,7 @@ import { daysBetweenKeys, manilaTodayKey, manilaWeekStart } from "@/lib/time/man
 import { FONT_BODY, PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
+import { addSectionAuditNames } from "@/lib/admin/audit-log-lookups"
 import AdminProfilePill from "@/components/admin/AdminProfilePill"
 import DashboardToolbar from "@/components/admin/DashboardToolbar"
 import SectionProgressPanel from "@/components/admin/SectionProgressPanel"
@@ -18,7 +19,7 @@ import {
   mapAuditLogDbRow,
   formatAuditLogTimestamp,
 } from "@/lib/admin/audit-log"
-import { formatClassLabel, extractNstpType } from "@/lib/shared/class-label"
+import { formatClassLabel, extractNstpType, withDistinctClassLabels } from "@/lib/shared/class-label"
 import { progressStatusFromPct } from "@/lib/admin/student-progress"
 import { SEMESTER_LABELS, type TermSemesterCode } from "@/lib/admin/settings"
 import { getFacilitatorPool } from "@/lib/admin/facilitator-pool"
@@ -691,7 +692,7 @@ export default async function AdminDashboardPage({
     adviserName: string
     schoolYear: string | null
     semester: string | null
-  }[] = (
+  }[] = withDistinctClassLabels((
     (sectionsFilterRes.data ?? []) as unknown as {
       section_id: string
       course_code: string
@@ -712,8 +713,13 @@ export default async function AdminDashboardPage({
       adviserName: s.app_user?.full_name ?? "Unassigned",
       schoolYear: s.term?.school_year ?? null,
       semester: s.term?.semester ?? null,
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+    })),
+    (s) => ({
+      courseCode: s.courseCode,
+      facilitatorName: s.adviserUserId ? s.adviserName : null,
+      schoolYear: s.schoolYear,
+    })
+  ).sort((a, b) => a.label.localeCompare(b.label))
 
   const availableSections = sectionFilterOptions
   const selectedSectionLabel =
@@ -1021,6 +1027,7 @@ export default async function AdminDashboardPage({
 
   // FORMAT FOR LOGGED RECENT ACTIVITIES
   const rawActivities = recentActivityRes.data || []
+  await addSectionAuditNames(supabase, rawActivities as any, dashboardUuidMap)
 
   const processedRecentActivity: RecentActivityItem[] = rawActivities
 

@@ -26,7 +26,7 @@ import {
   type UpdateUserRoleResult,
 } from "@/lib/admin/access-control-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
-import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
 import { getActiveTermMeta } from "@/lib/admin/active-term"
 import { userOwnsActiveTermSection } from "@/lib/admin/facilitator-pool"
 import {
@@ -167,7 +167,7 @@ export async function updateUserRole(
     return { ok: false, error: "Unauthorized" }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   // Current role of the target user → old_role_id for the audit row.
   const { data: target, error: targetError } = await service
@@ -261,7 +261,7 @@ export async function updateAccessUser(
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   // Read current state to detect email changes and enforce the last-admin guard.
   const { data: current, error: currentError } = await service
@@ -343,7 +343,7 @@ export async function createAccessUser(
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const result = await provisionUser(service, {
     email: payload.email,
     fullName: payload.fullName,
@@ -376,6 +376,6 @@ export async function deactivateAccessUser(
     return { ok: false, error: "User ID is required." }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   return deactivateUser(service, appUserId)
 }

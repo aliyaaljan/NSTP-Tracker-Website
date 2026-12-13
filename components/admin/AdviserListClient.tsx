@@ -48,6 +48,10 @@ import {
 import { FONT_BODY, PAGE_TITLE, TYPE } from "@/lib/admin-typography"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 
+/** Said when deactivating, because Delete Permanently only appears afterwards. */
+const DELETE_LATER_HINT =
+  " Once deactivated, Delete Permanently appears in their details and lists anything that still blocks it. You can reactivate them in Edit."
+
 const ADVISER_STATUS_FILTER_OPTIONS: ReadonlyArray<{
   value: Exclude<AdviserListStatusFilter, "all">
   label: string
@@ -779,8 +783,8 @@ export default function AdviserListClient({
         subjectName={deleteTarget?.name}
         message={
           deleteTarget && deleteTarget.sectionCount > 0
-            ? `This facilitator still advises ${deleteTarget.sectionCount} class${deleteTarget.sectionCount !== 1 ? "es" : ""}. The account will be deactivated and can no longer sign in. Reassign those classes from the Classes page — each affected row will show a notice.`
-            : "The account will be deactivated and can no longer sign in. History is kept."
+            ? `This facilitator still advises ${deleteTarget.sectionCount} class${deleteTarget.sectionCount !== 1 ? "es" : ""}. The account will be deactivated and can no longer sign in. Reassign those classes from the Classes page — each affected row will show a notice.${DELETE_LATER_HINT}`
+            : `The account will be deactivated and can no longer sign in. History is kept.${DELETE_LATER_HINT}`
         }
         confirmLabel="Deactivate"
         isPending={isDeleting}

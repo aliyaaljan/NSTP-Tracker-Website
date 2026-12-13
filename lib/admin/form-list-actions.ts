@@ -28,9 +28,10 @@ import {
 } from "@/lib/admin/form-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
 import { getActiveTermMeta } from "@/lib/admin/active-term"
 import { uploadFormFile, deleteFormFile, getSignedUrl } from "@/lib/forms/storage"
-import { formatClassLabel } from "@/lib/shared/class-label"
+import { formatClassLabel, withDistinctClassLabels } from "@/lib/shared/class-label"
 import {
   isAcceptedFormImportFile,
   titleFromImportFileName,
@@ -99,7 +100,7 @@ export async function getFormListData(query: FormListQuery): Promise<FormListPag
     submissionCounts.set(key, (submissionCounts.get(key) ?? 0) + 1)
   }
 
-  const sectionOptions: FormListSectionOption[] = sections
+  const sectionOptions: FormListSectionOption[] = withDistinctClassLabels(sections
     .map((section) => ({
       sectionId: section.section_id,
       label: formatClassLabel({
@@ -111,8 +112,13 @@ export async function getFormListData(query: FormListQuery): Promise<FormListPag
       adviserUserId: section.adviser_user_id,
       adviserName: section.app_user?.full_name ?? "Unassigned",
       schoolYear: section.term?.school_year ?? null,
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+    })),
+    (s) => ({
+      courseCode: s.courseCode,
+      facilitatorName: s.adviserUserId ? s.adviserName : null,
+      schoolYear: s.schoolYear,
+    })
+  ).sort((a, b) => a.label.localeCompare(b.label))
 
   const forms = buildFormListRows(
       (requirementsRes.data ?? []) as unknown as FormRequirementListDbRow[],
@@ -186,7 +192,7 @@ export async function createForm(payload: FormCreatePayload): Promise<CreateForm
     return { ok: false, error: "Not authenticated" }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const sectionId = normalizeFormSectionId(payload.sectionId)
 
   const { error } = await service.from("form_requirement").insert({
@@ -221,7 +227,7 @@ export async function updateForm(payload: FormEditPayload): Promise<UpdateFormRe
     return { ok: false, error: validationError }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const sectionId = normalizeFormSectionId(payload.sectionId)
 
   const { data: existing, error: fetchError } = await service
@@ -279,7 +285,7 @@ export async function deleteForm(
     return { ok: false, error: "Not authenticated" }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   if (isGlobal) {
     const { error } = await service.from("form_requirement_exclusion").upsert(
@@ -363,7 +369,7 @@ export async function importFormTemplate(formData: FormData): Promise<ImportForm
     return { ok: false, error: upload.error }
   }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { data, error } = await service
     .from("form_requirement")
     .insert({

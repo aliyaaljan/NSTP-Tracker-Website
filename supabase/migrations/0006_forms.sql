@@ -117,6 +117,15 @@ alter table form_submission enable row level security;
 create policy form_submission_read on form_submission for select to authenticated
   using (public.app_can_access_enrollment(enrollment_id));
 
+-- Facilitator live updates on adviser:<uid> (broadcast_form_changes, 0005).
+-- Existed live only until 2026-12-13 (Concern 2 Step 7).
+create or replace trigger form_requirement_broadcast
+  after insert or update or delete on public.form_requirement
+  for each row execute function public.broadcast_form_changes();
+create or replace trigger form_submission_broadcast
+  after insert or update or delete on public.form_submission
+  for each row execute function public.broadcast_form_changes();
+
 -- ============================================================
 -- Storage bucket: private, with size + MIME limits
 -- ============================================================

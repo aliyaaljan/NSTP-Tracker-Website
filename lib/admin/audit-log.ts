@@ -12,6 +12,7 @@
 
 import {
   addDaysToKey,
+  dateKeyLabel,
   manilaDate,
   manilaDateTime,
   manilaDayStart,
@@ -19,6 +20,8 @@ import {
   manilaTodayKey,
   manilaYmd,
 } from "@/lib/time/manila"
+import { formatSectionCutoffDisplay } from "@/lib/shared/cutoff-time"
+import { flagLabel } from "@/lib/attendance/flag-reasons"
 
 export type AuditLogAction = "INSERT" | "UPDATE" | "DELETE"
 export type AuditLogDateRange = "7d" | "30d" | "90d" | "all"
@@ -179,11 +182,6 @@ function actionVerb(action: AuditLogAction): string {
   }
 }
 
-function inferActorRole(actorName: string): string {
-  if (actorName === "System") return "System"
-  return "Admin"
-}
-
 export function buildAuditLogTitle(
   action: AuditLogAction,
   tableLabel: string,
@@ -200,13 +198,58 @@ export function buildAuditLogSubtitle(
   tableLabel: string,
   action: AuditLogAction
 ): string {
-  const role = inferActorRole(actorName)
   if (actorName === "System") {
     return `System | ${tableLabel}`
   }
-  return `${
-    role === "Admin" ? "Admin" : actorName
-  } | ${tableLabel} · ${actionVerb(action)}`
+  return `${actorName} | ${tableLabel} · ${actionVerb(action)}`
+}
+
+/** What a created/deleted row was: its title/name/time, not just its table. */
+function recordDetail(
+  tableName: string,
+  data: Record<string, unknown> | null,
+  uuidMap: Record<string, string>
+): string {
+  if (!data) return ""
+  const text = (key: string) => auditValueText(data[key])
+  const named = (key: string) => (text(key) ? `: ${text(key)}` : "")
+  switch (tableName) {
+    case "app_user":
+      return named("full_name")
+    case "appeal":
+    case "form":
+    case "form_requirement":
+      return named("title")
+    case "section":
+      return named("course_code")
+    case "form_submission":
+      return named("file_name")
+    case "enrollment": {
+      const status = uuidMap[text("enrollment_status_id")]
+      return status ? ` (${status.toLowerCase()})` : ""
+    }
+    case "attendance_session": {
+      const started = text("started_at")
+      const at = started
+        ? manilaDateTime(started, "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+        : ""
+      return at ? ` · time-in ${at}` : ""
+    }
+    default:
+      return ""
+  }
+}
+
+/** "Created attendance session · time-in Dec 13, 9:05 AM", "Deleted user account: Juan Dela Cruz". */
+export function describeCreatedOrDeleted(
+  action: "INSERT" | "DELETE",
+  tableName: string,
+  tableLabel: string,
+  data: Record<string, unknown> | null,
+  uuidMap: Record<string, string>
+): string {
+  const verb = action === "INSERT" ? "Created" : "Deleted"
+  return `${verb} ${tableLabel.toLowerCase()}${recordDetail(tableName, data, uuidMap)}`
 }
 
 export function mapAuditLogDbRow(
@@ -216,14 +259,24 @@ export function mapAuditLogDbRow(
   const action = row.action as AuditLogAction
   if (!["INSERT", "UPDATE", "DELETE"].includes(action)) return null
 
-  const cleanSummary = sanitizeLogSummary({
-    summary: row.summary,
-    changed_fields: row.changed_fields,
-    old_data: row.old_data,
-    new_data: row.new_data,
-    tableLabel: row.table_label,
-    uuidMap: uuidDictionary,
-  })
+  const cleanSummary =
+    action === "UPDATE"
+      ? sanitizeLogSummary({
+          summary: row.summary,
+          changed_fields: row.changed_fields,
+          old_data: row.old_data,
+          new_data: row.new_data,
+          tableLabel: row.table_label,
+          tableName: row.table_name,
+          uuidMap: uuidDictionary,
+        })
+      : describeCreatedOrDeleted(
+          action,
+          row.table_name,
+          row.table_label,
+          action === "INSERT" ? row.new_data : row.old_data,
+          uuidDictionary
+        )
 
   return {
     auditLogId: row.audit_log_id,
@@ -344,8 +397,80 @@ interface SanitizePayload {
   newData?: Record<string, unknown> | null
   new_data?: Record<string, unknown> | null
   tableLabel: string
+  tableName?: string
   uuidMap: Record<string, string>
 }
+
+/** A `time` column value ("23:59:00"), which is not a timestamp. */
+const TIME_OF_DAY = /^\d{1,2}:\d{2}(:\d{2})?$/
+
+/** A `date` column value ("2026-12-14"): no time, no zone. */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+/** Columns whose derived field label would read badly. */
+const FIELD_LABELS: Record<string, string> = {
+  "section.daily_cutoff_time": "daily cutoff",
+  "section.required_hour_total": "required hours",
+  "section.course_code": "course code",
+  "section.adviser_user_id": "facilitator",
+  "section.section_status_id": "status",
+  "attendance_session.started_at": "time-in",
+  "attendance_session.ended_at": "time-out",
+  "attendance_session.duration_minute": "duration",
+  "enrollment.leader_role_expires_at": "leader role valid until",
+  "appeal.leader_role_expires_at": "valid until",
+}
+
+/** A stored value as text: yes/no for booleans; lists and objects never print "[object Object]". */
+function auditValueText(value: unknown): string {
+  if (value === null || value === undefined) return ""
+  if (typeof value === "boolean") return value ? "yes" : "no"
+  if (typeof value !== "object") return String(value).trim()
+  if (Array.isArray(value) && value.every((v) => v === null || typeof v !== "object")) {
+    return value.join(", ")
+  }
+  // No other audited column holds objects today; never dump a long blob.
+  const json = JSON.stringify(value)
+  return json.length > 80 ? `${json.slice(0, 79)}…` : json
+}
+
+/** attendance_session.flag_reasons as code → the stored reason (JSON), in order. */
+function flagReasonsByCode(value: unknown): Map<string, string> {
+  const byCode = new Map<string, string>()
+  if (!Array.isArray(value)) return byCode
+  for (const reason of value) {
+    const code = (reason as { code?: unknown } | null)?.code
+    if (typeof code === "string") byCode.set(code, JSON.stringify(reason))
+  }
+  return byCode
+}
+
+const flagNames = (codes: string[]) => codes.map((code) => `'${flagLabel(code)}'`).join(", ")
+
+/** Only what changed in a session's flags: added, cleared, or same flag with new details. */
+function describeFlagChanges(oldValue: unknown, newValue: unknown): string[] {
+  const before = flagReasonsByCode(oldValue)
+  const after = flagReasonsByCode(newValue)
+  const added = [...after.keys()].filter((code) => !before.has(code))
+  const cleared = [...before.keys()].filter((code) => !after.has(code))
+  const updated = [...after.keys()].filter(
+    (code) => before.has(code) && before.get(code) !== after.get(code)
+  )
+  const line = (codes: string[], verb: string) =>
+    `${codes.length === 1 ? "flag" : "flags"} ${verb}: ${flagNames(codes)}`
+  return [
+    ...(added.length ? [line(added, "added")] : []),
+    ...(cleared.length ? [line(cleared, "cleared")] : []),
+    ...(updated.length ? [line(updated, "updated")] : []),
+  ]
+}
+
+/** appeal.flag_codes: null means the request explains all of the session's flags. */
+function flagCodesText(value: unknown): string {
+  if (!Array.isArray(value)) return "all flags"
+  return value.length > 0 ? value.map((code) => flagLabel(String(code))).join(", ") : "none"
+}
+
 /**
  * strips formatting, converts snake_case fields, and replaces
  * structural database IDs with human-readable text
@@ -369,8 +494,21 @@ export function sanitizeLogSummary(payload: SanitizePayload): string {
         if (ignoredFields.some((ignored) => field.includes(ignored)))
           return null
 
-        const rawOld = String(oldRaw[field] ?? "").trim()
-        const rawNew = String(newRaw[field] ?? "").trim()
+        const key = `${payload.tableName ?? ""}.${field}`
+
+        // Flag lists: name the flags and say what changed.
+        if (key === "attendance_session.flag_reasons") {
+          const parts = describeFlagChanges(oldRaw[field], newRaw[field])
+          return parts.length > 0 ? parts.join(", ") : null
+        }
+        if (key === "appeal.flag_codes") {
+          const before = flagCodesText(oldRaw[field])
+          const after = flagCodesText(newRaw[field])
+          return before === after ? null : `flags explained: '${before}' → '${after}'`
+        }
+
+        const rawOld = auditValueText(oldRaw[field])
+        const rawNew = auditValueText(newRaw[field])
 
         if (rawOld === rawNew || (!rawOld && !rawNew)) return null
 
@@ -379,8 +517,15 @@ export function sanitizeLogSummary(payload: SanitizePayload): string {
         let newVal =
           uuidMap[rawNew] || uuidMap[rawNew.toLowerCase()] || rawNew || "none"
 
-        // format timestamps
-        if (
+        // times of day ("daily cutoff"), then timestamps
+        if (TIME_OF_DAY.test(rawOld) || TIME_OF_DAY.test(rawNew)) {
+          if (rawOld) oldVal = formatSectionCutoffDisplay(rawOld)
+          if (rawNew) newVal = formatSectionCutoffDisplay(rawNew)
+        } else if (DATE_ONLY.test(rawOld) || DATE_ONLY.test(rawNew)) {
+          // calendar dates (leader Valid Until, form due dates)
+          if (rawOld) oldVal = dateKeyLabel(rawOld) || rawOld
+          if (rawNew) newVal = dateKeyLabel(rawNew) || rawNew
+        } else if (
           field.endsWith("_at") ||
           field.includes("time") ||
           field.includes("date")
@@ -414,7 +559,8 @@ export function sanitizeLogSummary(payload: SanitizePayload): string {
         // hide identically formatted strings
         if (oldVal === newVal) return null
 
-        const fieldLabel = field
+        const fieldLabel = FIELD_LABELS[key] ?? field
+          .replace(/^is_/, "")
           .replace(/_id$/, "")
           .replace(/_/g, " ")
           .replace("attendance ", "")

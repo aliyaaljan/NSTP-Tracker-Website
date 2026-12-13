@@ -4,6 +4,7 @@ import {
   SCENARIO_LABELS,
   buildStructuredCorrection,
   inferTimeCorrectionState,
+  restoreHref,
   sessionsForScenario,
 } from "@/lib/student/time-correction"
 
@@ -69,7 +70,19 @@ function explanation(over: Partial<RequestSessionOption["requests"][number]> = {
 }
 const ids = (list: RequestSessionOption[]) => list.map((s) => s.sessionId)
 
+describe("restoreHref", () => {
+  it("links to Send Request with the voided session picked", () => {
+    expect(restoreHref("s-1")).toBe("/student/request?scenario=restore&session=s-1")
+    expect(restoreHref("a b")).toBe("/student/request?scenario=restore&session=a%20b")
+  })
+})
+
 describe("SCENARIO_LABELS", () => {
+  it("names the missing and restore scenarios", () => {
+    expect(SCENARIO_LABELS.missing).toBe("Missing session (forgot to time in)")
+    expect(SCENARIO_LABELS.restore).toBe("Restore a voided session")
+  })
+
   it("calls the flag scenario 'Explain a flagged session'", () => {
     expect(SCENARIO_LABELS.flag).toBe("Explain a flagged session")
   })

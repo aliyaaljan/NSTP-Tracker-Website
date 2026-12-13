@@ -60,9 +60,9 @@ function present(items: (DependentItem | null)[]): DependentItem[] {
 const HISTORICAL = "Historical record — never deleted."
 
 /**
- * Every table referencing app_user (all FKs are NO ACTION). login_session is
- * handled separately by callers (operational — deleted with the account, not
- * a blocker), since it has no cascade and must be cleared before account delete.
+ * Every table referencing app_user (all FKs are NO ACTION). login_session and
+ * push_subscription are operational: cleared by `deleteOperationalUserRows`,
+ * not blockers.
  */
 export async function getUserAccountBlockers(
   service: ServiceClient,
@@ -82,6 +82,7 @@ export async function getUserAccountBlockers(
     formReqs,
     formReqExclusions,
     formSubsReviewed,
+    flagClearances,
   ] = await Promise.all([
     countRows(service, "section", "adviser_user_id", userId),
     countRows(service, "enrollment", "student_user_id", userId),
@@ -96,6 +97,7 @@ export async function getUserAccountBlockers(
     countRows(service, "form_requirement", "created_by_user_id", userId),
     countRows(service, "form_requirement_exclusion", "created_by_user_id", userId),
     countRows(service, "form_submission", "reviewed_by_user_id", userId),
+    countRows(service, "attendance_flag_clearance", "cleared_by_user_id", userId),
   ])
   return present([
     item(
@@ -145,7 +147,26 @@ export async function getUserAccountBlockers(
       formSubsReviewed,
       HISTORICAL
     ),
+    item(
+      "flag_clearances",
+      "Session flags cleared by this user",
+      flagClearances,
+      HISTORICAL
+    ),
   ])
+}
+
+/**
+ * Operational rows that go with the account: sign-in sessions and push
+ * subscriptions. Not history, but their FKs have no cascade, so clear them
+ * right before deleting app_user. Errors are logged; the app_user delete then
+ * reports the FK violation.
+ */
+export async function deleteOperationalUserRows(service: ServiceClient, userId: string): Promise<void> {
+  for (const table of ["login_session", "push_subscription"] as const) {
+    const { error } = await service.from(table).delete().eq("app_user_id", userId)
+    if (error) console.error(`[deleteOperationalUserRows] ${table} delete failed`, error)
+  }
 }
 
 /**
@@ -241,8 +262,11 @@ export async function getStudentDeleteImpact(
         .maybeSingle(),
     ])
     const roleCode = (userRes.data?.role as { code?: string } | null)?.code
+    // the "enrollments" blocker counts the very enrollment being deleted;
+    // any others are already counted by otherRes
+    const stillBlocking = accountBlockers.filter((b) => b.key !== "enrollments")
     willDeleteAccount =
-      (otherRes.count ?? 0) === 0 && accountBlockers.length === 0 && roleCode === "student"
+      (otherRes.count ?? 0) === 0 && stillBlocking.length === 0 && roleCode === "student"
     notes.push(
       willDeleteAccount
         ? "The student's account and sign-in will also be permanently deleted."

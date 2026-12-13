@@ -8,6 +8,9 @@ import {
   AdminTextInput,
 } from "@/components/admin/AdminFormControls"
 import { createSection, updateSection } from "@/lib/admin/section-list-actions"
+import { CutoffVoidWarning } from "@/components/shared/CutoffVoidWarning"
+import { previewCutoffChange } from "@/lib/attendance/cutoff-actions"
+import type { TimedInStudent } from "@/lib/attendance/cutoff-preview"
 import {
   collectSectionFieldErrors,
   emptySectionCreatePayload,
@@ -61,6 +64,7 @@ export default function SectionFormModal({
   const [editSectionId, setEditSectionId] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<SectionFieldErrors>({})
   const [formError, setFormError] = useState<string | null>(null)
+  const [voidWarning, setVoidWarning] = useState<TimedInStudent[] | null>(null)
   const [isPending, startTransition] = useTransition()
   const loadedSessionRef = useRef<string | null>(null)
 
@@ -70,6 +74,7 @@ export default function SectionFormModal({
     setEditSectionId(null)
     setFieldErrors({})
     setFormError(null)
+    setVoidWarning(null)
   }, [])
 
   useEffect(() => {
@@ -101,6 +106,7 @@ export default function SectionFormModal({
       setEditSectionId(initialEdit.sectionId)
       setFieldErrors({})
       setFormError(null)
+      setVoidWarning(null)
       return
     }
 
@@ -136,6 +142,16 @@ export default function SectionFormModal({
     }
   }, [open, requestClose])
 
+  const noticeRef = useRef<HTMLDivElement>(null)
+
+  // On a short phone the warning/error renders below the fold of the scrolling
+  // fields: bring it into view so the admin sees why the button turned red.
+  useEffect(() => {
+    if (voidWarning || formError) {
+      noticeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    }
+  }, [voidWarning, formError])
+
   const adviserOptions = useMemo(
     () =>
       advisers
@@ -167,6 +183,17 @@ export default function SectionFormModal({
       return next
     })
     setFormError(null)
+    setVoidWarning(null)
+  }
+
+  async function runUpdate(payload: SectionEditPayload) {
+    const result = await updateSection(payload)
+    if (!result.ok) {
+      setFormError(result.error)
+      return
+    }
+    onClose()
+    window.location.reload()
   }
 
   function handleSubmit() {
@@ -180,14 +207,20 @@ export default function SectionFormModal({
         ...form,
         sectionId: editSectionId,
       }
+      const cutoffChanged = !!initialForm && form.dailyCutoffTime !== initialForm.dailyCutoffTime
       startTransition(async () => {
-        const result = await updateSection(payload)
-        if (!result.ok) {
-          setFormError(result.error)
-          return
+        if (cutoffChanged && voidWarning === null) {
+          const preview = await previewCutoffChange(editSectionId, form.dailyCutoffTime)
+          if (!preview.ok) {
+            setFormError(preview.error)
+            return
+          }
+          if (preview.data.wouldBeVoided.length > 0) {
+            setVoidWarning(preview.data.wouldBeVoided)
+            return
+          }
         }
-        onClose()
-        window.location.reload()
+        await runUpdate(payload)
       })
       return
     }
@@ -232,6 +265,12 @@ export default function SectionFormModal({
         style={{
           width: "100%",
           maxWidth: 480,
+          // Never taller than the screen: the fields scroll between a fixed title
+          // bar and buttons, so Save stays reachable on short phones. 100% is the
+          // overlay's content box, which follows the iPhone toolbar (100vh doesn't).
+          maxHeight: "100%",
+          display: "flex",
+          flexDirection: "column",
           borderRadius: 16,
           overflow: "hidden",
           background: "#fff",
@@ -244,6 +283,7 @@ export default function SectionFormModal({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexShrink: 0,
           }}
         >
           <h2
@@ -275,7 +315,16 @@ export default function SectionFormModal({
           </button>
         </div>
 
-        <div style={{ padding: "24px", display: "flex", flexDirection: "column", gap: 18 }}>
+        <div
+          style={{
+            padding: "24px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 18,
+            overflowY: "auto",
+            minHeight: 0,
+          }}
+        >
           <AdminFormField label="Course" error={fieldErrors.courseCode}>
             <AdminNativeSelect
               value={form.courseCode}
@@ -342,8 +391,15 @@ export default function SectionFormModal({
             />
           </AdminFormField>
 
-          {formError && (
-            <p style={{ ...TYPE.caption, color: COLORS.error, margin: 0 }}>{formError}</p>
+          {(voidWarning || formError) && (
+            <div ref={noticeRef} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {voidWarning && (
+                <CutoffVoidWarning students={voidWarning} newCutoffHm={form.dailyCutoffTime} />
+              )}
+              {formError && (
+                <p style={{ ...TYPE.caption, color: COLORS.error, margin: 0 }}>{formError}</p>
+              )}
+            </div>
           )}
         </div>
 
@@ -353,11 +409,12 @@ export default function SectionFormModal({
             display: "flex",
             justifyContent: "flex-end",
             gap: 12,
+            flexShrink: 0,
           }}
         >
           <button
             type="button"
-            onClick={requestClose}
+            onClick={voidWarning ? () => setVoidWarning(null) : requestClose}
             disabled={isPending}
             style={{
               ...TYPE.bodyBold,
@@ -368,7 +425,7 @@ export default function SectionFormModal({
               padding: "10px 16px",
             }}
           >
-            Cancel
+            {voidWarning ? "Back" : "Cancel"}
           </button>
           <button
             type="button"
@@ -376,7 +433,7 @@ export default function SectionFormModal({
             disabled={!canSubmit}
             style={{
               ...TYPE.bodyBold,
-              background: canSubmit ? COLORS.headerGreen : "#A8B5AD",
+              background: !canSubmit ? "#A8B5AD" : voidWarning ? COLORS.error : COLORS.headerGreen,
               color: "#fff",
               border: "none",
               borderRadius: 8,
@@ -384,7 +441,11 @@ export default function SectionFormModal({
               cursor: canSubmit ? "pointer" : "not-allowed",
             }}
           >
-            {isPending ? "Saving…" : mode === "edit" ? "Save Changes" : "Create Class"}
+            {isPending
+              ? "Saving…"
+              : voidWarning
+                ? `Save and void (${voidWarning.length})`
+                : mode === "edit" ? "Save Changes" : "Create Class"}
           </button>
         </div>
       </div>

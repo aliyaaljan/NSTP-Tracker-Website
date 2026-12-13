@@ -76,11 +76,11 @@ const SCENARIO_META: Record<
   },
   missing: {
     icon: IconCalendarExclamation,
-    hint: "You attended but no log was recorded",
+    hint: "You attended but no session was recorded",
   },
   restore: {
     icon: IconRotateClockwise2,
-    hint: "A session was removed and needs to be restored",
+    hint: "Voided sessions count 0 hours, e.g. you didn't time out before the daily cutoff. Give your real time-out.",
   },
   flag: {
     icon: IconFlag,

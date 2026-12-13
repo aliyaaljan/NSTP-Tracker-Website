@@ -48,20 +48,3 @@ export async function setPushNotifications(enabled: boolean): Promise<ActionResu
   if (error) return { ok: false, error: error.message }
   return { ok: true, data: undefined }
 }
-
-export async function checkNotificationPreference(userId: string, type: "email" | "push"): Promise<boolean> {
-  const supabase = await createSupabaseServerClient()
-
-  const { data, error } = await supabase
-    .from("app_user")
-    .select("email_notifications_enabled, push_notifications_enabled")
-    .eq("app_user_id", userId)
-    .single()
-
-  if (error || !data) {
-    console.error(`[Preferences] Error fetching preferences for user ${userId}:`, error?.message)
-    return true 
-  }
-
-  return type === "email" ? data.email_notifications_enabled : data.push_notifications_enabled
-}

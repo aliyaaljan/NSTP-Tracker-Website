@@ -18,6 +18,8 @@ export type ActiveStudentEnrollment = {
     course_code: string
     required_hour_total: number
     section_status_id: string
+    /** Postgres time, e.g. "23:59:00" (Business Rule #1). */
+    daily_cutoff_time: string
   }
 }
 
@@ -47,6 +49,7 @@ export async function resolveActiveStudentEnrollment(
         course_code,
         required_hour_total,
         section_status_id,
+        daily_cutoff_time,
         adviser:adviser_user_id ( full_name, email ),
         term:term_id ( is_active, school_year, end_date )
       )
@@ -128,6 +131,7 @@ export async function resolveActiveStudentEnrollment(
       course_code: primary.section.course_code,
       required_hour_total: primary.section.required_hour_total,
       section_status_id: primary.section.section_status_id,
+      daily_cutoff_time: primary.section.daily_cutoff_time,
     },
   }
 }

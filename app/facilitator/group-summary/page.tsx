@@ -359,6 +359,9 @@ export default function GroupSummaryPage() {
 
   useAdviserBroadcast(supabase, {
     adviserUserId: userId,
+    onResync: () => {
+      if (userId) fetchSummary(userId);
+    },
     onChange: () => {
       if (userId) fetchSummary(userId);
     },

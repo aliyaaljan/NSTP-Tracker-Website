@@ -439,6 +439,9 @@ export default function FormsPage() {
   useAdviserBroadcast(supabase, {
     adviserUserId: userId,
     tables: ["form_submission", "form_requirement"],
+    onResync: () => {
+      loadData()
+    },
     onChange: () => {
       loadData()
     },

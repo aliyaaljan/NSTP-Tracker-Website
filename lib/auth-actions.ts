@@ -6,6 +6,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { decodeRoleClaim, roleFromDb } from "@/lib/auth/role"
 import { revokeLoginSession } from "@/lib/auth/session"
 import { googleAvatarUrl } from "@/lib/auth/avatar"
+import { FULL_NAME_MAX_LENGTH } from "@/lib/admin/user-field-validation"
 
 export async function getAppUserRole(): Promise<string | null> {
   const supabase = await createSupabaseServerClient()
@@ -60,7 +61,8 @@ export async function ensureAppUser(): Promise<{ roleCode: string | null; create
     .insert({
       app_user_id: user.id,
       email: user.email.toLowerCase(),
-      full_name: user.user_metadata?.full_name ?? "",
+      // Cut to the app_user_full_name_max_length CHECK (0009) so a long Google name can't block sign-in.
+      full_name: (user.user_metadata?.full_name ?? "").trim().slice(0, FULL_NAME_MAX_LENGTH),
       avatar_url: googleAvatarUrl(user),
       role_id: studentRole.role_id,
     })

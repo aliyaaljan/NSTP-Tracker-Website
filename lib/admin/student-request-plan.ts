@@ -69,7 +69,7 @@ export function deriveApprovePlan(r: ApprovePlanInput): ApprovePlan {
       date: manilaYmd(r.session.startedAt),
       timeIn: manilaHm(r.session.startedAt),
       timeOut: manilaHm(r.requestedTimeOut) || manilaHm(r.session.endedAt),
-      summary: "Approving restores this auto-timed-out session with the requested time-out.",
+      summary: "Approving restores this voided session with the requested time-out.",
     }
   }
 

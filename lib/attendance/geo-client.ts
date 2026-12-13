@@ -37,6 +37,28 @@ export function captureGeo(): Promise<GeoResult> {
   })
 }
 
+type Located = { ok: boolean; code?: string; error?: string }
+
+/**
+ * Cutoff first (Concern 2 Step 4). Once the cutoff has passed (skipGps), the
+ * server voids or refuses without GPS, so don't make the student wait up to 15 s
+ * for a fix. Otherwise GPS is required (Concern 1, Decision 2). If the server
+ * still asks for location (clocks a second apart at the cutoff), capture it and
+ * try once more.
+ */
+export async function callWithLocation<R extends Located>(
+  skipGps: boolean,
+  call: (geo: Geo | null) => Promise<R>
+): Promise<R | { ok: false; code: "geo"; error: string }> {
+  if (skipGps) {
+    const res = await call(null)
+    if (res.ok || res.code !== "location_required") return res
+  }
+  const g = await captureGeo()
+  if (!g.ok) return { ok: false, code: "geo", error: geoErrorMessage(g.reason) }
+  return call(g.geo)
+}
+
 export function geoErrorMessage(reason: GeoFailReason): string {
   switch (reason) {
     case "denied":

@@ -1,10 +1,14 @@
 "use client"
 
-import { manilaDateTime } from "@/lib/time/manila"
+import { manilaClock, manilaDateTime } from "@/lib/time/manila"
+import Link from "next/link"
 import { useState, useEffect, useRef, useCallback } from "react"
-import { IconX, IconQrcode } from "@tabler/icons-react"
+import { IconX, IconQrcode, IconClockX, IconCircleCheck } from "@tabler/icons-react"
 import { QRCodeSVG } from "qrcode.react"
-import { generateQrToken } from "@/lib/attendance/qr-actions"
+import { generateQrToken, getMyOpenSession } from "@/lib/attendance/qr-actions"
+import { CLOSED_TITLE, QR_CLOSED_HINT, closedDetail, isPastCutoffToday, timeOutBeforeText } from "@/lib/attendance/cutoff"
+import { playSuccessSound, primeAudio } from "@/lib/attendance/sounds"
+import { subscribeToAttendanceSignal } from "@/lib/attendance/realtime"
 import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
 import { captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
 
@@ -29,6 +33,70 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
   const [locationDenied, setLocationDenied] = useState(false)
   const [loadingPhase, setLoadingPhase] = useState<"locating" | "generating" | null>(null)
   const [isMobile, setIsMobile] = useState(false)
+  // Today's cutoff on the server's clock (Business Rule #1): no QR after it.
+  const [cutoff, setCutoff] = useState<string | null>(null)
+  const [clockOffset, setClockOffset] = useState(0)
+  const [pastCutoff, setPastCutoff] = useState(false)
+  const [serverClosed, setServerClosed] = useState(false) // the server just refused a QR
+  const closed = pastCutoff || serverClosed
+  const closedRef = useRef(false)
+
+  // Timed in: no QR needed. justNow = the leader scanned while this pop-up was open.
+  const [timedIn, setTimedIn] = useState<{ startedAt: string; cutoffAt: string | null; justNow: boolean } | null>(null)
+  const prevOpenRef = useRef<boolean | null>(null) // null = status not loaded yet
+  const timedInRef = useRef(false)
+
+  // A fresh status is the truth: it also clears a refusal made on an old cutoff.
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await getMyOpenSession()
+      if (!res.ok) return
+      setCutoff(res.cutoff)
+      setClockOffset(Date.parse(res.serverNow) - Date.now())
+      setServerClosed(false)
+      const open = res.session
+      const justNow = prevOpenRef.current === false && !!open
+      prevOpenRef.current = !!open
+      timedInRef.current = !!open
+      setTimedIn((prev) =>
+        open ? { startedAt: open.startedAt, cutoffAt: open.cutoffAt, justNow: justNow || !!prev?.justNow } : null
+      )
+      if (justNow) playSuccessSound()
+    } catch (e) {
+      console.error("[QR] attendance status failed", e)
+    }
+  }, [])
+
+  // Now, and again on every time-in or cutoff change (the student's private channel).
+  useEffect(() => {
+    loadStatus()
+    return subscribeToAttendanceSignal(() => loadStatus())
+  }, [loadStatus])
+
+  const isTimedIn = !!timedIn
+  useEffect(() => {
+    if (!isTimedIn) return
+    setToken(null)
+    setDisplay(null)
+    setError(null)
+    setGenerated(false)
+  }, [isTimedIn])
+
+  useEffect(() => {
+    const check = () => setPastCutoff(isPastCutoffToday(cutoff, new Date(Date.now() + clockOffset)))
+    check()
+    const id = setInterval(check, 1000)
+    return () => clearInterval(id)
+  }, [cutoff, clockOffset])
+
+  // Closing or reopening starts clean (same rule as the Attendance page).
+  useEffect(() => {
+    closedRef.current = closed
+    setToken(null)
+    setDisplay(null)
+    setError(null)
+    setGenerated(false)
+  }, [closed])
 
   useEffect(() => {
     const checkMobile = () => {
@@ -88,6 +156,8 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
   }, [])
 
   const runGenerate = useCallback(async () => {
+    primeAudio() // the Generate tap is the gesture that unlocks the scan sound
+    if (timedInRef.current) return
     if (generatingRef.current) return
     generatingRef.current = true
     setLoadingPhase("locating")
@@ -106,6 +176,12 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
       setLoadingPhase("generating")
       const res = await generateQrToken(result.geo)
       if (!res.ok) {
+        if (res.code === "past_cutoff") {
+          closedRef.current = true
+          setServerClosed(true)
+          loadStatus()
+          return
+        }
         setError(res.error)
         setToken(null)
         setDisplay(null)
@@ -129,16 +205,18 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
       generatingRef.current = false
       setLoadingPhase(null)
     }
-  }, [onGenerateSuccess])
+  }, [onGenerateSuccess, loadStatus])
 
   // Auto-refresh
   useEffect(() => {
     if (!generated) return
     const id = setInterval(() => {
       setNow(Date.now())
+      if (timedInRef.current) return
       const d = displayRef.current
       if (
         d &&
+        !closedRef.current &&
         new Date(d.expiresAt).getTime() <= Date.now() &&
         !generatingRef.current
       ) {
@@ -182,7 +260,35 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
         </div>
         
         <div className="generator-body">
-          {locationDenied ? (
+          {timedIn ? (
+            <div className="generator-start" role="status">
+              <IconCircleCheck size={56} stroke={1.5} color="#14492E" aria-hidden="true" />
+              <p style={{ fontSize: 16, fontWeight: 800, color: "#14492E", margin: 0 }}>
+                {timedIn.justNow
+                  ? `You've been timed in! (${manilaClock(timedIn.startedAt)})`
+                  : `You're timed in since ${manilaClock(timedIn.startedAt)}`}
+              </p>
+              <p style={{ fontSize: 13, fontWeight: 500, color: "#555", margin: 0, maxWidth: 280 }}>
+                {timedIn.cutoffAt
+                  ? `Remember to ${timeOutBeforeText(timedIn.cutoffAt)} on the Attendance page.`
+                  : "Time out on the Attendance page."}
+              </p>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center" }}>
+                <Link href="/student/attendance" className="generator-retry-btn" style={{ textDecoration: "none", display: "inline-block" }}>
+                  Go to Attendance →
+                </Link>
+                <button type="button" onClick={onClose} className="generator-done-btn">
+                  Done
+                </button>
+              </div>
+            </div>
+          ) : closed ? (
+            <div className="generator-error" role="status">
+              <IconClockX size={40} stroke={1.5} color="#7B1113" aria-hidden="true" />
+              <p style={{ fontSize: 15, fontWeight: 800, color: "#7B1113", margin: 0 }}>{CLOSED_TITLE}</p>
+              <p style={{ margin: 0 }}>{closedDetail(cutoff)}</p>
+            </div>
+          ) : locationDenied ? (
             <div className="generator-error">
               <IconQrcode size={40} stroke={1.5} />
               <p>Location access is required to generate a QR code.</p>
@@ -309,7 +415,11 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
         </div>
 
         <p className="generator-hint">
-          {locationDenied
+          {timedIn
+            ? "You don't need a QR while you're timed in."
+            : closed
+            ? QR_CLOSED_HINT
+            : locationDenied
             ? "Location access is required to generate QR codes"
             : loadingPhase
             ? "Please wait while we prepare your QR code"
@@ -488,6 +598,22 @@ export function QrGenerator({ onClose, onGenerateSuccess, studentName }: QrGener
           font-family: 'Montserrat', sans-serif;
         }
         
+        .generator-done-btn {
+          padding: 8px 24px;
+          border: 2px solid #14492E;
+          background: #fff;
+          color: #14492E;
+          font-weight: 600;
+          font-size: 13px;
+          border-radius: 999px;
+          cursor: pointer;
+          font-family: 'Montserrat', sans-serif;
+        }
+
+        .generator-done-btn:hover {
+          background: #E8F5EF;
+        }
+
         .generator-retry-btn:hover {
           background: #1a5c3a;
         }

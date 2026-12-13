@@ -137,7 +137,7 @@ interface RequestItem {
     | "Canceled"
   type: string
   body: string
-  note: string
+  resolutionNote?: string | null
   date: string
   lastEdited?: string | null
   attachments?: { storage_path: string; file_name: string }[]
@@ -291,6 +291,8 @@ function ExplainsList({ request, session }: { request: RequestItem; session: Req
 // a Suspense boundary for the build's static pass.
 //   ?scenario=flag&session=<id> — "Explain this flag": Send Request, pre-filled
 //   ?request=<id>                — open one of the student's requests
+//   ?scenario=restore&session=<id> — the Attendance page's void notice (Concern 2
+//                                    Step 4): Send Request, restore that session
 export default function RequestsView() {
   return (
     <Suspense fallback={<RequestsFallback />}>
@@ -1116,7 +1118,7 @@ function RequestsViewContent() {
     const scenario = searchParams.get("scenario")
     const sessionParam = searchParams.get("session")
     const requestParam = searchParams.get("request")
-    if (!requestParam && scenario !== "flag") return
+    if (!requestParam && scenario !== "flag" && scenario !== "restore") return
 
     // Native history API (Next syncs useSearchParams with it): no server
     // round-trip, so it can't be dropped like router.replace was while the
@@ -1143,6 +1145,45 @@ function RequestsViewContent() {
         showError("That request couldn't be found.")
       }
       clearUrl()
+      return
+    }
+
+    // ?scenario=restore&session=<id>: opens Hour Adjustment → Restore with that
+    // voided session picked; a restore request already waiting for it opens instead.
+    if (scenario === "restore") {
+      ;(async () => {
+        let options: RequestSessionOption[] = []
+        try {
+          const res = await getMySessionsForRequest()
+          if (res.ok) {
+            options = res.data
+            setSessionOptions(options)
+          }
+        } catch (err) {
+          // still open the form; the picker loads again when it opens
+          console.error("[RequestsView] getMySessionsForRequest failed", err)
+        }
+
+        const voided = options.find((s) => s.sessionId === sessionParam && s.statusCode === "voided")
+        const waiting = voided?.requests.find(
+          (r) => r.has_requested_times && (r.status === "pending" || r.status === "under_review")
+        )
+        const existing = waiting ? requestsRef.current.find((x) => x.id === waiting.appeal_id) : undefined
+        if (existing) {
+          setShowModal(false)
+          openRequest(existing)
+          addToast("You already asked to restore this session. It's waiting for review.", "success")
+          clearUrl()
+          return
+        }
+
+        const hourType = requestType.find((t) => t.code === HOUR_ADJUSTMENT_CODE)
+        if (hourType) setFormTypeId(hourType.appeal_type_id)
+        setTimeCorrection({ ...EMPTY_TIME_CORRECTION, scenario: "restore", sessionId: voided?.sessionId ?? "" })
+        setSelectedRequest(null)
+        setShowModal(true)
+        clearUrl()
+      })()
       return
     }
 
@@ -2339,22 +2380,36 @@ function RequestsViewContent() {
                           </div>
                         )}
 
-                      <div
-                        className="request-note-box"
-                        style={{
-                          marginTop: 5,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          background: "#F6F5EF",
-                          padding: "7px 12px",
-                          borderRadius: 12,
-                          fontSize: 13,
-                          color: C.textMuted,
-                        }}
-                      >
-                        {request.note}
-                      </div>
+                      {request.resolutionNote && (
+                        <div
+                          className="request-note-box"
+                          style={{
+                            marginTop: 5,
+                            display: "inline-block",
+                            maxWidth: "100%",
+                            background: "#F6F5EF",
+                            padding: "7px 12px",
+                            borderRadius: 12,
+                            fontSize: 13,
+                            color: C.textMuted,
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: "-webkit-box",
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: "vertical",
+                              overflow: "hidden",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            <span style={{ fontWeight: 700, color: C.textDark }}>
+                              Facilitator&apos;s note:
+                            </span>{" "}
+                            {request.resolutionNote}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )
                 })
@@ -3081,6 +3136,38 @@ function RequestsViewContent() {
                 scrollbarColor: "#CFCFCB transparent",
               }}
             >
+              {selectedRequest.resolutionNote && (
+                <div style={{ marginBottom: 16 }}>
+                  <label
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "#6B7280",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.6px",
+                      display: "block",
+                      marginBottom: 6,
+                    }}
+                  >
+                    Facilitator&apos;s note
+                  </label>
+                  <div
+                    style={{
+                      padding: "10px 14px",
+                      borderRadius: 8,
+                      background: "#F6F5EF",
+                      color: C.textDark,
+                      fontSize: 14,
+                      lineHeight: 1.5,
+                      whiteSpace: "pre-wrap",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {selectedRequest.resolutionNote}
+                  </div>
+                </div>
+              )}
+
               <label
                 style={{
                   fontSize: 11,

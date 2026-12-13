@@ -6,6 +6,11 @@ import type { RequestSessionOption } from "@/lib/student/attendance-history-acti
 import { NO_FLAGS_TO_EXPLAIN, needsExplanation, sessionExplainSummary } from "@/lib/student/flag-explain"
 import { manilaHm, manilaIso, manilaYmd } from "@/lib/time/manila"
 
+/** "Request hour adjustment →" on the void notice: Send Request → Hour Adjustment → Restore, session picked. */
+export function restoreHref(sessionId: string): string {
+  return `/student/request?scenario=restore&session=${encodeURIComponent(sessionId)}`
+}
+
 // Structured payload written onto the appeal (consumed by the server actions).
 export type StructuredCorrection = {
   attendanceSessionId?: string | null
@@ -37,8 +42,8 @@ export const EMPTY_TIME_CORRECTION: TimeCorrectionState = {
 
 export const SCENARIO_LABELS: Record<Exclude<TimeScenario, "">, string> = {
   wrong_time: "Wrong time on a session",
-  missing: "Missing session (forgot to time in/out)",
-  restore: "Restore an auto-timed-out (voided) session",
+  missing: "Missing session (forgot to time in)",
+  restore: "Restore a voided session",
   flag: "Explain a flagged session",
 }
 

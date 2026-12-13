@@ -51,6 +51,7 @@ describe("deriveApprovePlan", () => {
       })
     )
     expect(plan).toMatchObject({ kind: "restore", date: "2026-12-10", timeIn: "12:19", timeOut: "14:05" })
+    expect(plan.summary).toBe("Approving restores this voided session with the requested time-out.")
   })
 
   it("edits an existing session when times are requested", () => {

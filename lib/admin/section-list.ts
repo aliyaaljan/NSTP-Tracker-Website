@@ -7,6 +7,7 @@
  */
 
 import { formatClassLabel } from "@/lib/shared/class-label"
+import { formatSectionCutoffTime } from "@/lib/shared/cutoff-time"
 
 export type SectionStatusCode = "active" | "completed" | "archived"
 
@@ -145,7 +146,7 @@ export interface SectionListDbRow {
   term_id: string
   course_code: string
   required_hour_total: number | null
-  daily_cutoff_time: string | null
+  daily_cutoff_time: string
   created_at: string
   updated_at: string
   adviser_user_id: string
@@ -220,25 +221,6 @@ export function parseSectionListQuery(params: {
     dir: params.dir === "desc" ? "desc" : "asc",
     page: pageNum,
   }
-}
-
-/** Normalize Postgres `time` to HH:MM for form inputs. */
-export function formatSectionCutoffTime(raw: string | null): string {
-  if (!raw) return "23:59"
-  const match = raw.match(/^(\d{1,2}):(\d{2})/)
-  if (!match) return raw
-  return `${match[1].padStart(2, "0")}:${match[2]}`
-}
-
-/** Display cutoff time for the table (12-hour format). */
-export function formatSectionCutoffDisplay(time24: string): string {
-  const match = time24.match(/^(\d{1,2}):(\d{2})/)
-  if (!match) return time24
-  const hours = parseInt(match[1], 10)
-  const minutes = match[2]
-  const period = hours >= 12 ? "PM" : "AM"
-  const displayHour = hours % 12 || 12
-  return `${displayHour}:${minutes} ${period}`
 }
 
 export function mapSectionDbRowToListRow(

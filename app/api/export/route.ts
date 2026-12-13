@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { getAppUserRole } from "@/lib/auth-actions"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
+import { addSectionAuditNames } from "@/lib/admin/audit-log-lookups"
 import { lookupId } from "@/lib/lookups"
 import ExcelJS from "exceljs"
 import { jsPDF } from "jspdf"
@@ -125,6 +126,8 @@ export async function GET(request: Request) {
               " "
             ))
         )
+
+        await addSectionAuditNames(supabase, auditData as any, dynamicUuidMap)
 
         headers = ["Date", "Actor", "Action", "Table", "Summary"]
 

@@ -27,6 +27,7 @@ import {
 } from "@/lib/admin/settings-edit"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
+import { createActorServiceClient } from "@/lib/supabase/actor-client"
 
 const DEFAULT_NSTP_HOURS = 60
 const DEFAULT_NSTP_HOURS_KEY = "default_nstp_hours"
@@ -131,7 +132,7 @@ export async function updateAcademicConfig(
 
   // Writes bypass RLS via the service role (the `term` / `system_settings`
   // tables expose no write policy — only the admin-guarded server action here).
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
 
   const { error: deactivateError } = await service
     .from("term")
@@ -283,7 +284,7 @@ export async function closeOutOutgoingEnrollments(
   if (role !== "admin") return { ok: false, error: "Unauthorized." }
   if (!newTermId) return { ok: false, error: "Term is required." }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   let metIds: string[]
   let belowIds: string[]
   try {
@@ -330,7 +331,7 @@ export async function createHoliday(
   const validationError = validateHolidayCreatePayload(payload)
   if (validationError) return { ok: false, error: validationError }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { error } = await service.from("holiday").insert({
     term_id: payload.termId,
     name: payload.name.trim(),
@@ -354,7 +355,7 @@ export async function deleteHoliday(holidayId: string): Promise<SettingsMutation
   const role = await getAppUserRole()
   if (role !== "admin") return { ok: false, error: "Unauthorized." }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { error } = await service.from("holiday").delete().eq("holiday_id", holidayId)
 
   if (error) {
@@ -430,7 +431,7 @@ export async function createCalendarEvent(
   const supabase = await createSupabaseServerClient()
   const { data: authData } = await supabase.auth.getUser()
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { error } = await service.from("calendar_event").insert({
     term_id: payload.termId,
     title: payload.title.trim(),
@@ -457,7 +458,7 @@ export async function deleteCalendarEvent(eventId: string): Promise<SettingsMuta
   const role = await getAppUserRole()
   if (role !== "admin") return { ok: false, error: "Unauthorized." }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { error } = await service.from("calendar_event").delete().eq("event_id", eventId)
 
   if (error) {
@@ -504,7 +505,7 @@ export async function createAcademicYear(
   const validationError = validateAcademicYearCreatePayload(payload)
   if (validationError) return { ok: false, error: validationError }
 
-  const service = createSupabaseServiceClient()
+  const service = await createActorServiceClient()
   const { error } = await service.from("term").insert({
     school_year: payload.schoolYear.trim(),
     semester: payload.semester,

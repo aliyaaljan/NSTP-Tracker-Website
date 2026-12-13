@@ -1,6 +1,5 @@
 import webpush from 'web-push';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { getNotificationPreferences } from '../settings/NotificationPreferences';
 
 // Configure lazily, on first send — not at import. Pages that merely import a
 // module which can send pushes (e.g. /admin/requests) are evaluated during

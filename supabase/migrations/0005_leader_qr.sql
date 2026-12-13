@@ -228,6 +228,91 @@ revoke execute on function public.offsite_flag_reason(text, jsonb, text) from pu
 revoke execute on function public.offsite_flag_reason(text, jsonb, text) from anon;
 revoke execute on function public.offsite_flag_reason(text, jsonb, text) from authenticated;
 
+-- section_cutoff_at — the instant a class's daily cutoff falls on the Manila day
+-- of p_at (Business Rule #1; CLAUDE.md "Dates and times are Manila time").
+-- A session that started on that Manila day must be timed out before this instant.
+-- NULL when either argument is NULL. Shared by void_overdue_sessions and, later,
+-- the attendance RPCs and the facilitator's cutoff preview (Concern 2).
+create or replace function public.section_cutoff_at(p_at timestamptz, p_cutoff time)
+returns timestamptz
+language sql immutable
+set search_path = public, pg_temp as $$
+  select ((p_at at time zone 'Asia/Manila')::date + p_cutoff) at time zone 'Asia/Manila';
+$$;
+
+revoke execute on function public.section_cutoff_at(timestamptz, time) from public;
+revoke execute on function public.section_cutoff_at(timestamptz, time) from anon;
+revoke execute on function public.section_cutoff_at(timestamptz, time) from authenticated;
+
+-- void_overdue_sessions — void every session still 'open' after its class's daily
+-- cutoff (Business Rule #1): status 'voided', ended_at left null (0 hours), a
+-- reason naming the cutoff time, and one append-only 'void'/'system_auto' event.
+-- p_enrollment_id → only that enrollment's sessions; null → every class.
+-- Returns how many sessions it voided. Called by automatic_cut_off_sessions()
+-- (cron) and, from Concern 2 Step 4 on, by the attendance RPCs and server actions.
+-- Concurrency: the UPDATE re-checks status = open, so when two callers race for
+-- the same session the second skips it after the row lock and writes no
+-- duplicate void event.
+create or replace function public.void_overdue_sessions(p_enrollment_id uuid default null)
+returns integer
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_voided_status_id uuid;
+  v_open_status_id   uuid;
+  v_source_id        uuid;
+  v_type_id          uuid;
+  v_count            integer;
+begin
+  select attendance_session_status_id into v_voided_status_id from attendance_session_status where code = 'voided' limit 1;
+  select attendance_session_status_id into v_open_status_id   from attendance_session_status where code = 'open'   limit 1;
+  select attendance_event_source_id   into v_source_id        from attendance_event_source   where code = 'system_auto' limit 1;
+  select attendance_event_type_id     into v_type_id          from attendance_event_type     where code = 'void' limit 1;
+
+  if v_voided_status_id is null or v_open_status_id is null then
+    raise exception 'void_overdue_sessions: required session status codes (voided/open) missing';
+  end if;
+
+  with due as (
+    select att.attendance_session_id, s.daily_cutoff_time
+    from   attendance_session att
+    join   enrollment e on e.enrollment_id = att.enrollment_id
+    join   section     s on s.section_id   = e.section_id
+    where  att.attendance_session_status_id = v_open_status_id
+      and  (p_enrollment_id is null or att.enrollment_id = p_enrollment_id)
+      and  now() > public.section_cutoff_at(att.started_at, s.daily_cutoff_time)
+  ),
+  voided as (
+    update attendance_session att
+    set    attendance_session_status_id = v_voided_status_id,
+           void_reason = 'Auto-voided: not timed out before the '
+                         || to_char(date '2000-01-01' + due.daily_cutoff_time, 'FMHH12:MI AM')
+                         || ' daily cutoff.'
+    from   due
+    where  att.attendance_session_id = due.attendance_session_id
+      and  att.attendance_session_status_id = v_open_status_id  -- re-checked after a lock wait (race guard)
+    returning att.attendance_session_id, att.enrollment_id
+  ),
+  logged as (
+    insert into attendance_event (
+      enrollment_id, attendance_session_id, attendance_event_type_id,
+      attendance_event_source_id, effective_at
+    )
+    select v.enrollment_id, v.attendance_session_id, v_type_id, v_source_id, now()
+    from   voided v
+    where  v_type_id is not null and v_source_id is not null
+  )
+  select count(*) into v_count from voided;
+
+  return v_count;
+end;
+$function$;
+
+revoke execute on function public.void_overdue_sessions(uuid) from public;
+revoke execute on function public.void_overdue_sessions(uuid) from anon;
+revoke execute on function public.void_overdue_sessions(uuid) from authenticated;
+
 -- ============================================================
 -- attendance_flag_clearance — history of cleared session flags
 -- (Concern 1, Step 8a). Clearing flags removes them from
@@ -643,20 +728,16 @@ revoke execute on function public.attendance_session_details(uuid) from authenti
 
 -- ============================================================
 -- 3. get_leader_section_dashboard() → table
---    Roster + progress stats for the caller's led section.
+--    The caller's led class roster: names, student numbers, QR/scan state.
+--    No hours or progress: a leader is a fellow student (Concern 2 Step 7b,
+--    2026-12-13; it used to return every classmate's hours and on-track counts).
 --    Uses auth.uid() — no trusted params accepted.
 -- ============================================================
+drop function if exists public.get_leader_section_dashboard();
 create or replace function public.get_leader_section_dashboard()
 returns table (
-  section_id        uuid,
-  section_name      text,
-  course_code       text,
-  required_hours    int,
-  total_students    bigint,
-  on_track          bigint,
-  at_risk           bigint,
-  has_open_session  bigint,
-  students          jsonb
+  section_id uuid,
+  students   jsonb
 )
 language plpgsql stable security definer
 set search_path = public, pg_temp as $$
@@ -664,19 +745,15 @@ declare
   v_section_id       uuid;
   v_active_status_id uuid;
   v_open_status_id   uuid;
-  v_closed_status_id uuid;
-  v_corrected_status_id uuid;
 begin
   select enrollment_status_id         into v_active_status_id from public.enrollment_status         where code = 'active';
   select attendance_session_status_id into v_open_status_id   from public.attendance_session_status where code = 'open';
-  select attendance_session_status_id into v_closed_status_id from public.attendance_session_status where code = 'closed';
-  select attendance_session_status_id into v_corrected_status_id from public.attendance_session_status where code = 'corrected';
 
   -- Resolve the one active section the caller leads
   select e.section_id into v_section_id
   from   public.enrollment e
-  where  e.student_user_id     = auth.uid()
-    and  e.is_student_leader   = true
+  where  e.student_user_id      = auth.uid()
+    and  e.is_student_leader    = true
     and  e.enrollment_status_id = v_active_status_id
   limit 1;
 
@@ -686,54 +763,24 @@ begin
 
   return query
   select
-    s.section_id,
-    public.class_label(s.course_code, au.full_name, t.school_year) as section_name,
-    s.course_code,
-    s.required_hour_total                                         as required_hours,
-    count(e.enrollment_id)                                        as total_students,
-    count(e.enrollment_id) filter (
-      where coalesce(hrs.minutes_rendered, 0) >= s.required_hour_total * 60 * 0.5
-    )                                                             as on_track,
-    count(e.enrollment_id) filter (
-      where coalesce(hrs.minutes_rendered, 0) < s.required_hour_total * 60 * 0.5
-    )                                                             as at_risk,
-    count(e.enrollment_id) filter (
-      where open_sess.attendance_session_id is not null
-    )                                                             as has_open_session,
-    jsonb_agg(
+    v_section_id,
+    coalesce(jsonb_agg(
       jsonb_build_object(
         'enrollment_id',    e.enrollment_id,
         'name',             u.full_name,
         'student_number',   u.student_number,
-        'minutes_rendered', coalesce(hrs.minutes_rendered, 0),
-        'pct',              round(
-                              coalesce(hrs.minutes_rendered, 0)::numeric
-                              / nullif(s.required_hour_total * 60, 0) * 100,
-                              1
-                            ),
         'has_open_session', open_sess.attendance_session_id is not null,
         'generated_at',     qct.generated_at,
         'scanned_at',       open_sess.started_at
       )
       order by u.full_name
-    )                                                             as students
-  from        public.section s
-  join        public.app_user au on au.app_user_id = s.adviser_user_id
-  join        public.term t on t.term_id = s.term_id
-  join        public.enrollment e
-    on        e.section_id           = s.section_id
-    and       e.enrollment_status_id = v_active_status_id
-  join        public.app_user u on u.app_user_id = e.student_user_id
-  left join lateral (
-    select coalesce(sum(sess.duration_minute), 0)::int as minutes_rendered
-    from   public.attendance_session sess
-    where  sess.enrollment_id               = e.enrollment_id
-      and  sess.attendance_session_status_id in (v_closed_status_id, v_corrected_status_id)
-  ) hrs on true
+    ), '[]'::jsonb)
+  from      public.enrollment e
+  join      public.app_user u on u.app_user_id = e.student_user_id
   left join lateral (
     select sess.attendance_session_id, sess.started_at
     from   public.attendance_session sess
-    where  sess.enrollment_id               = e.enrollment_id
+    where  sess.enrollment_id                = e.enrollment_id
       and  sess.attendance_session_status_id = v_open_status_id
     limit 1
   ) open_sess on true
@@ -742,8 +789,8 @@ begin
     from   public.qr_current_token qc
     where  qc.enrollment_id = e.enrollment_id
   ) qct on true
-  where s.section_id = v_section_id
-  group by s.section_id, au.full_name, s.course_code, s.required_hour_total, t.school_year;
+  where e.section_id           = v_section_id
+    and e.enrollment_status_id = v_active_status_id;
 end;
 $$;
 
@@ -768,6 +815,9 @@ grant  execute on function public.get_leader_section_dashboard() to authenticate
 --    'location required'; no student QR-generation GPS → 'qr location missing'.
 --    Both refuse the scan (the raise rolls back the nonce consume); no flag is
 --    created for a missing location.
+--    Daily cutoff (Concern 2 Step 4): after today's cutoff → 'past daily cutoff'
+--    (DETAIL = HH24:MI), checked before the location check; stale open sessions
+--    are voided before the open-session guard.
 -- ============================================================
 drop function if exists public.record_attendance_scan(uuid, text, uuid, jsonb, jsonb);
 
@@ -810,6 +860,7 @@ declare
   v_dist           numeric;
   v_allowed        numeric;
   v_reason         jsonb;
+  v_cutoff         time;
 begin
   select attendance_event_type_id     into v_type_time_in from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_qr    from public.attendance_event_source   where code = 'qr_scan';
@@ -850,6 +901,19 @@ begin
     raise exception 'not authorised to scan for this section';
   end if;
 
+  -- Daily cutoff (Business Rule #1; Concern 2 Step 4): no time-in after today's
+  -- cutoff. Checked before the location check (a refused time-in needs no GPS)
+  -- and before the CAS consume (the QR isn't burned). DETAIL = the cutoff ("HH24:MI"),
+  -- which the app puts in its message.
+  select s.daily_cutoff_time into v_cutoff
+  from   public.section s
+  where  s.section_id = v_section_id;
+
+  if now() > public.section_cutoff_at(now(), v_cutoff) then
+    raise exception 'past daily cutoff'
+      using detail = to_char(date '2000-01-01' + v_cutoff, 'HH24:MI');
+  end if;
+
   -- Location is required: refuse a scan without the scanner's GPS.
   if (p_scan_meta->>'latitude') is null or (p_scan_meta->>'longitude') is null then
     raise exception 'location required';
@@ -858,6 +922,10 @@ begin
   select u.full_name into v_student_name
   from   public.app_user u
   where  u.app_user_id = v_student_user;
+
+  -- A session left open on an earlier day (past its own cutoff) is voided first,
+  -- so it can't block today's time-in.
+  perform public.void_overdue_sessions(p_enrollment_id);
 
   -- Guard: student must not already have an open session
   if exists (
@@ -1157,6 +1225,9 @@ revoke execute on function public.record_attendance_scan(uuid, text, uuid, jsonb
 --    (p_meta) against their site via site_proximity(); advisory only.
 --    Location is required (Concern 1, Decision 2): no GPS in p_meta →
 --    'location required'; no flag is created for a missing location.
+--    Daily cutoff (Concern 2 Step 4): after today's cutoff → 'past daily cutoff'
+--    (DETAIL = HH24:MI), checked before the location check; stale open sessions
+--    are voided before the open-session guard.
 -- ============================================================
 create or replace function public.record_leader_time_in(
   p_enrollment_id uuid,
@@ -1175,6 +1246,7 @@ declare
   v_at             text;
   v_reasons        jsonb := '[]'::jsonb;
   v_reason         jsonb;
+  v_cutoff         time;
 begin
   select attendance_event_type_id     into v_type_time_in  from public.attendance_event_type     where code = 'time_in';
   select attendance_event_source_id   into v_source_leader  from public.attendance_event_source   where code = 'self_leader';
@@ -1194,10 +1266,28 @@ begin
     raise exception 'actor does not own this enrollment or is not an active leader';
   end if;
 
+  -- Daily cutoff (Business Rule #1; Concern 2 Step 4): no time-in after today's
+  -- cutoff. Checked before the location check (a refused time-in needs no GPS)
+  -- so the leader isn't asked for GPS to hear "closed". DETAIL = the cutoff ("HH24:MI"),
+  -- which the app puts in its message.
+  select s.daily_cutoff_time into v_cutoff
+  from   public.enrollment e
+  join   public.section    s on s.section_id = e.section_id
+  where  e.enrollment_id = p_enrollment_id;
+
+  if now() > public.section_cutoff_at(now(), v_cutoff) then
+    raise exception 'past daily cutoff'
+      using detail = to_char(date '2000-01-01' + v_cutoff, 'HH24:MI');
+  end if;
+
   -- Location is required: refuse a time-in without the leader's GPS.
   if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
     raise exception 'location required';
   end if;
+
+  -- A session left open on an earlier day (past its own cutoff) is voided first,
+  -- so it can't block today's time-in.
+  perform public.void_overdue_sessions(p_enrollment_id);
 
   -- Guard: must not already have an open session on this enrollment
   if exists (
@@ -1292,6 +1382,9 @@ revoke execute on function public.record_leader_time_in(uuid, uuid, jsonb) from 
 --    CAS close: UPDATE ... WHERE status = open; 0 rows → no open session.
 --    Location is required (Concern 1, Decision 2): no GPS in p_meta →
 --    'location required'; no flag is created for a missing location.
+--    Past the session's daily cutoff (Concern 2 Step 4) → the session is voided
+--    and returned as {event_type:'voided', session_id, cutoff_at}; checked
+--    before the location check.
 -- ============================================================
 create or replace function public.record_self_time_out(
   p_enrollment_id uuid,
@@ -1323,6 +1416,7 @@ declare
   v_actor_browser  text;
   v_actor_os       text;
   v_tin            record;
+  v_cutoff_at      timestamptz;
 begin
   if p_source_code not in ('self_student', 'self_leader') then
     raise exception 'invalid source code: %', p_source_code;
@@ -1356,21 +1450,39 @@ begin
     raise exception 'actor is not authorised to close this enrollment';
   end if;
 
-  -- Location is required: refuse a time-out without the actor's GPS.
-  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
-    raise exception 'location required';
-  end if;
-
-  -- Resolve the open session up front so the flag rules can reference it.
-  select attendance_session_id into v_open_session
-  from   public.attendance_session
-  where  enrollment_id                = p_enrollment_id
-    and  attendance_session_status_id = v_status_open
-  order by started_at desc
+  -- Resolve the open session up front so the flag rules can reference it, and
+  -- the instant its class's cutoff falls on the Manila day it started (Business
+  -- Rule #1).
+  select att.attendance_session_id,
+         public.section_cutoff_at(att.started_at, s.daily_cutoff_time)
+    into v_open_session, v_cutoff_at
+  from   public.attendance_session att
+  join   public.enrollment e on e.enrollment_id = att.enrollment_id
+  join   public.section    s on s.section_id   = e.section_id
+  where  att.enrollment_id                = p_enrollment_id
+    and  att.attendance_session_status_id = v_status_open
+  order by att.started_at desc
   limit 1;
 
   if v_open_session is null then
     raise exception 'no open attendance session found for this enrollment';
+  end if;
+
+  -- Past its cutoff (Concern 2 Step 4): a late time-out is not credited; the
+  -- session is voided (0 hours) like the cron would. Checked before the location
+  -- check (a void needs no GPS). RETURNED, not raised: a raise would roll the
+  -- void back.
+  if now() > v_cutoff_at then
+    perform public.void_overdue_sessions(p_enrollment_id);
+    return jsonb_build_object(
+      'event_type', 'voided',
+      'session_id', v_open_session,
+      'cutoff_at',  v_cutoff_at);
+  end if;
+
+  -- Location is required: refuse a time-out without the actor's GPS.
+  if (p_meta->>'latitude') is null or (p_meta->>'longitude') is null then
+    raise exception 'location required';
   end if;
 
   v_effective_at := now();
@@ -1664,55 +1776,10 @@ begin
 end;
 $function$;
 
--- get_adviser_recent_activity — last 7 days of audit activity for the adviser
---
--- Reconciled 2026-07 against live drift: the deployed function had been
--- hand-edited to return a human-readable "X mins/hours/days ago" string
--- (created_at_hours) instead of this migration's raw created_at timestamptz —
--- app/facilitator/dashboard/page.tsx reads `item.created_at_hours`, so the
--- live shape is the one the app actually needs. That hand-edit also dropped
--- the auth.uid() guard below (any signed-in user could read any adviser's
--- activity feed) and the pinned search_path. This version keeps the live
--- return shape and formatting logic, restores the guard, and pins search_path.
-create or replace function public.get_adviser_recent_activity(p_adviser_user_id uuid)
-returns table(summary text, created_at_hours text)
-language plpgsql stable security definer
-set search_path = public, pg_temp
-as $function$
-begin
-  if not (p_adviser_user_id = auth.uid() or public.app_is_admin()) then
-    raise exception 'not authorized to read this adviser''s activity';
-  end if;
-
-  return query
-  select
-    ar.summary,
-    case
-      when extract(epoch from (now() - ar.created_at)) < 3600 then
-        floor(extract(epoch from (now() - ar.created_at)) / 60)::text ||
-        case
-          when floor(extract(epoch from (now() - ar.created_at)) / 60) = 1 then ' min ago'
-          else ' mins ago'
-        end
-      when extract(epoch from (now() - ar.created_at)) > 86400 then
-        floor(extract(epoch from (now() - ar.created_at)) / 86400)::text ||
-        case
-          when floor(extract(epoch from (now() - ar.created_at)) / 86400) = 1 then ' day ago'
-          else ' days ago'
-        end
-      else
-        floor(extract(epoch from (now() - ar.created_at)) / 3600)::text ||
-        case
-          when floor(extract(epoch from (now() - ar.created_at)) / 3600) = 1 then ' hour ago'
-          else ' hours ago'
-        end
-    end as created_at_hours
-  from public.audit_log_readable ar
-  join app_user au on au.app_user_id = ar.app_user_id
-  where ar.created_at >= now() - interval '7 days'
-    and au.app_user_id = p_adviser_user_id;
-end;
-$function$;
+-- get_adviser_recent_activity removed 2026-12-13 (Concern 2 Step 7c): Recent Activity now
+-- reads the Audit Log through lib/facilitator/recent-activity-actions.ts, in the Audit
+-- Log's wording.
+drop function if exists public.get_adviser_recent_activity(uuid);
 
 -- ------------------------------------------------------------
 -- Facilitator "My Students" / dashboard drift RPCs (Rows 108 + 109).
@@ -1787,6 +1854,9 @@ end;
 $function$;
 
 -- get_students_stats — per-section completion + pending-request counts
+-- Pending = pending + under_review (appeal_status has no 'open' since 2026-07-22).
+-- Captured from live 2026-12-13: In Progress = some hours but not done, the same
+-- rule as My Students' list filter.
 create or replace function public.get_students_stats(p_adviser_user_id uuid)
 returns table(section_id uuid, section_name text, total integer, completed integer, in_progress integer, pending_request integer)
 language plpgsql stable security definer
@@ -1808,20 +1878,17 @@ begin
       e.section_id,
       coalesce(sum(att.duration_minute), 0) as total_minutes
     from enrollment e
-    left join attendance_session att on att.enrollment_id = e.enrollment_id
-    where (att.attendance_session_status_id is null
-           or att.attendance_session_status_id not in (
-             select attendance_session_status_id from attendance_session_status
-             where code in ('voided', 'open')
-           ))
-      and e.enrollment_status_id = (
+    left join attendance_session att
+      on att.enrollment_id = e.enrollment_id
+      and att.attendance_session_status_id not in (
+            select attendance_session_status_id from attendance_session_status
+            where code in ('voided', 'open')
+          )
+    where e.enrollment_status_id = (
             select enrollment_status_id from enrollment_status where code = 'active'
           )
     group by e.enrollment_id, e.section_id
   ),
-  -- 'pending' is the live open-appeal code; 'open' kept as a superset so a
-  -- fresh migration DB (which seeds 'open') counts the same appeals. See the
-  -- appeal_status seed drift note.
   pending_requests as (
     select
       e.section_id,
@@ -1830,7 +1897,7 @@ begin
     join enrollment e on e.enrollment_id = appe.enrollment_id
     where appe.appeal_status_id in (
             select appeal_status_id from appeal_status
-            where code in ('pending', 'open', 'under_review')
+            where code in ('pending', 'under_review')
           )
     group by e.section_id
   ),
@@ -1839,8 +1906,8 @@ begin
       s.section_id,
       public.class_label(s.course_code, v_adviser_name, t.school_year) as section_name,
       count(sm.enrollment_id)::integer as total,
-      count(sm.enrollment_id) filter (where sm.total_minutes::numeric >= s.required_hour_total*60)::integer as completed,
-      count(sm.enrollment_id) filter (where sm.total_minutes::numeric < s.required_hour_total*60)::integer as in_progress,
+      count(sm.enrollment_id) filter (where sm.total_minutes::numeric >= s.required_hour_total * 60)::integer as completed,
+      count(sm.enrollment_id) filter (where sm.total_minutes::numeric > 0 and sm.total_minutes::numeric < s.required_hour_total * 60)::integer as in_progress,
       coalesce(max(pa.pending), 0)::integer as pending_request
     from section s
     join student_minutes sm on sm.section_id = s.section_id
@@ -2060,6 +2127,12 @@ begin
     raise exception 'invalid attendance session status';
   end if;
 
+  -- Same rule as the Add/Edit Session form. Both times sit on p_session_date, so
+  -- the session can't cross midnight either (attendance_session_same_manila_day).
+  if p_time_out <= p_time_in then
+    raise exception 'time out must be after time in';
+  end if;
+
   update attendance_session
   set
     started_at = (p_session_date + p_time_in) at time zone 'Asia/Manila',
@@ -2086,16 +2159,20 @@ $function$;
 
 -- update_student_role — toggle is_student_leader for a student in the caller's section.
 --
--- Captured 2026-07 against live drift: this RPC existed on the DB with no
--- migration file backing it and NO caller guard at all — p_adviser_user_id
--- was a fully client-trusted parameter, so any authenticated user (including
--- a student) could toggle ANY enrollment's leader flag by passing an
--- arbitrary adviser id alongside it. The p_adviser_user_id = auth.uid() OR
--- app_is_admin() check below is the same pattern used by every other
--- adviser-scoped RPC in this file; app/facilitator/my-students/page.tsx
--- already only ever passes the caller's own uid, so this is a pure
--- hardening fix with no behavior change for legitimate callers.
-create or replace function public.update_student_role(p_adviser_user_id uuid, p_enrollment_id uuid)
+-- update_student_role — Make / Remove class leader (toggle) with an optional
+-- "Valid Until" (p_leader_role_expires_at; kept only when the student BECOMES
+-- a leader, cleared on removal; revert-expired-leaders cron ends it).
+-- 2026-12-13 (Concern 2 Step 7): live had grown the 3rd parameter but lost
+-- the caller guard and pinned search_path, and anon could execute it (anyone
+-- with the anon key could toggle any enrollment). Guard restored. Callers:
+-- app/facilitator/my-students/page.tsx (own uid), and
+-- lib/admin/student-requests-actions.ts (admin, passes via app_is_admin()).
+drop function if exists public.update_student_role(uuid, uuid);
+create or replace function public.update_student_role(
+  p_adviser_user_id uuid,
+  p_enrollment_id uuid,
+  p_leader_role_expires_at date default null
+)
 returns void
 language plpgsql
 security definer
@@ -2117,7 +2194,11 @@ begin
   end if;
 
   update enrollment e
-  set is_student_leader = not is_student_leader
+  set is_student_leader = not e.is_student_leader,
+      leader_role_expires_at = case
+        when not e.is_student_leader then p_leader_role_expires_at
+        else null
+      end
   from section sec
   where e.enrollment_id = p_enrollment_id
     and e.section_id = sec.section_id
@@ -2137,12 +2218,11 @@ begin
   foreach fn in array array[
     'public.get_adviser_dashboard_data(uuid)',
     'public.get_sections(uuid)',
-    'public.get_adviser_recent_activity(uuid)',
     'public.get_active_sem(uuid)',
     'public.get_students_stats(uuid)',
     'public.get_my_students(uuid)',
     'public.update_attendance_session(uuid, uuid, date, time, time, uuid, text)',
-    'public.update_student_role(uuid, uuid)'
+    'public.update_student_role(uuid, uuid, date)'
   ] loop
     execute format('revoke execute on function %s from public;', fn);
     execute format('revoke execute on function %s from anon;', fn);
@@ -2151,21 +2231,37 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- Realtime: broadcast attendance_session row changes so the student QR page
--- (and, later, an adviser live-arrival dashboard) can react instantly.
--- RLS still applies to Realtime: each subscriber receives only the rows it may
--- read under attendance_session_read (own enrollment / advised section / admin).
--- Idempotent so re-running the migration is safe.
+-- Realtime: attendance_session is NOT in the supabase_realtime publication
+-- (Concern 2 Step 6, decided 2026-12-13). Students get the minimal
+-- 'session_changed' signal (trg_attendance_session_student_signal); facilitators
+-- get trigger broadcasts on adviser:<uid> (broadcast_attendance_session_change).
+-- postgres_changes on this table would send each student their raw rows,
+-- staff-only flag text included. Idempotent.
 -- ---------------------------------------------------------------------------
 do $$
 begin
-  if not exists (
+  if exists (
     select 1 from pg_publication_tables
     where pubname = 'supabase_realtime'
       and schemaname = 'public'
       and tablename = 'attendance_session'
   ) then
-    alter publication supabase_realtime add table public.attendance_session;
+    alter publication supabase_realtime drop table public.attendance_session;
+  end if;
+end $$;
+
+-- appeal stays in supabase_realtime: components/student/RequestsView.tsx listens
+-- with postgres_changes (RLS-scoped to the student's own requests). No other
+-- table is published: facilitators get trigger broadcasts on adviser:<uid>.
+-- (enrollment / form_requirement / form_submission were removed 2026-12-13.)
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'appeal'
+     ) then
+    alter publication supabase_realtime add table public.appeal;
   end if;
 end $$;
 
@@ -2209,6 +2305,12 @@ begin
     raise exception 'not authorized to add a session for this enrollment';
   end if;
 
+  -- Same rule as the Add/Edit Session form. Both times sit on p_session_date, so
+  -- the session can't cross midnight either (attendance_session_same_manila_day).
+  if p_time_out <= p_time_in then
+    raise exception 'time out must be after time in';
+  end if;
+
   select atts.attendance_session_status_id into v_status_id
   from attendance_session_status atts where atts.code = 'closed' limit 1;
   if v_status_id is null then
@@ -2247,83 +2349,281 @@ begin
 end;
 $function$;
 
--- automatic_cut_off_sessions — daily job: void sessions still 'open' past the
--- section's daily cutoff (Business Rule #1). Voided = did not complete, does not
--- count; ended_at is left null. Writes an append-only 'void'/'system_auto' event.
--- (Rewritten: the previous live version referenced non-existent time_in/time_out
---  columns, wrote to the generated duration_minute, and used undefined variables.)
+-- automatic_cut_off_sessions — the pg_cron job's entry point (job
+-- 'automatic-cut-off-sessions', every minute, scheduled below). The void itself
+-- lives in void_overdue_sessions() (top of this file), which the attendance RPCs
+-- also call. Keeps `returns void` so the cron command and signature never change.
 create or replace function public.automatic_cut_off_sessions()
 returns void
 language plpgsql security definer
 set search_path = public, pg_temp
 as $function$
-declare
-  v_voided_status_id uuid;
-  v_open_status_id   uuid;
-  v_source_id        uuid;
-  v_type_id          uuid;
 begin
-  select attendance_session_status_id into v_voided_status_id from attendance_session_status where code = 'voided' limit 1;
-  select attendance_session_status_id into v_open_status_id   from attendance_session_status where code = 'open'   limit 1;
-  select attendance_event_source_id   into v_source_id        from attendance_event_source   where code = 'system_auto' limit 1;
-  select attendance_event_type_id     into v_type_id          from attendance_event_type     where code = 'void' limit 1;
-
-  if v_voided_status_id is null or v_open_status_id is null then
-    raise exception 'automatic_cut_off_sessions: required session status codes (voided/open) missing';
-  end if;
-
-  with due as (
-    select att.attendance_session_id, att.enrollment_id
-    from   attendance_session att
-    join   enrollment e on e.enrollment_id = att.enrollment_id
-    join   section     s on s.section_id   = e.section_id
-    where  att.attendance_session_status_id = v_open_status_id
-      and  now() > ((att.started_at at time zone 'Asia/Manila')::date + s.daily_cutoff_time) at time zone 'Asia/Manila'
-  ),
-  voided as (
-    update attendance_session att
-    set    attendance_session_status_id = v_voided_status_id,
-           void_reason = 'Auto-voided: not timed out before the section daily cutoff.'
-    from   due
-    where  att.attendance_session_id = due.attendance_session_id
-    returning att.attendance_session_id, att.enrollment_id
-  )
-  insert into attendance_event (
-    enrollment_id, attendance_session_id, attendance_event_type_id,
-    attendance_event_source_id, effective_at
-  )
-  select v.enrollment_id, v.attendance_session_id, v_type_id, v_source_id, now()
-  from   voided v
-  where  v_type_id is not null and v_source_id is not null;
+  perform public.void_overdue_sessions();
 end;
 $function$;
 
--- Lock down the two functions' execute surface.
+-- void_section_overdue_sessions — void_overdue_sessions() for every enrollment of
+-- one class (Concern 2 Step 3). Runs right after a cutoff change, so sessions the
+-- new cutoff makes overdue are voided at once instead of at the next minute's cron run.
+-- Service role only (set_section_daily_cutoff, admin updateSection). Returns the count.
+create or replace function public.void_section_overdue_sessions(p_section_id uuid)
+returns integer
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_enrollment_id uuid;
+  v_total         integer := 0;
+begin
+  for v_enrollment_id in
+    select distinct att.enrollment_id
+    from   attendance_session att
+    join   enrollment e on e.enrollment_id = att.enrollment_id
+    join   attendance_session_status st
+           on st.attendance_session_status_id = att.attendance_session_status_id
+    where  e.section_id = p_section_id
+      and  st.code = 'open'
+  loop
+    v_total := v_total + public.void_overdue_sessions(v_enrollment_id);
+  end loop;
+  return v_total;
+end;
+$function$;
+
+-- set_section_daily_cutoff — the class's facilitator (or an admin) changes its daily
+-- cutoff from Profile & Settings → Class settings (Concern 2 Step 3; Decisions 2–4).
+-- Called through the user-context client, so auth.uid() is the editor and
+-- trg_audit_section_update names them in the audit log. Active classes only.
+-- Then voids the sessions the new cutoff makes overdue (the editor confirmed this
+-- in the warning pop-up). Returns how many sessions were voided.
+create or replace function public.set_section_daily_cutoff(p_section_id uuid, p_cutoff time)
+returns integer
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_old_cutoff  time;
+  v_status_code text;
+begin
+  if not coalesce(public.app_advises_section(p_section_id), false) then
+    raise exception 'not authorized to change this class''s cutoff';
+  end if;
+  if p_cutoff is null or p_cutoff >= time '24:00' then
+    raise exception 'invalid daily cutoff';
+  end if;
+
+  select s.daily_cutoff_time, ss.code
+    into v_old_cutoff, v_status_code
+  from   section s
+  join   section_status ss on ss.section_status_id = s.section_status_id
+  where  s.section_id = p_section_id
+  for update of s;
+
+  if not found then
+    raise exception 'class not found';
+  end if;
+  if v_status_code <> 'active' then
+    raise exception 'class is not active';
+  end if;
+
+  -- An unchanged value writes nothing, so no audit row.
+  if v_old_cutoff is distinct from p_cutoff then
+    update section set daily_cutoff_time = p_cutoff where section_id = p_section_id;
+  end if;
+
+  return public.void_section_overdue_sessions(p_section_id);
+end;
+$function$;
+
+-- notify_section_cutoff_change: when a class's daily cutoff changes (facilitator
+-- Class settings or admin Edit Class), signal each of its students on their private
+-- `attendance-user:<uid>` channel, event 'cutoff_changed' (Concern 2 Step 4
+-- follow-up). An open Attendance page or QR pop-up then re-reads today's cutoff
+-- at once instead of on the next reload. Empty payload: the page re-reads
+-- everything itself. Receiving is limited to the user's own topic by
+-- "attendance signal: receive own". realtime.send() only warns on failure, so the
+-- cutoff save never fails because of it. Trigger function only (no grants).
+create or replace function public.notify_section_cutoff_change()
+returns trigger
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_student_user_id uuid;
+begin
+  for v_student_user_id in
+    select distinct e.student_user_id
+    from   enrollment e
+    join   enrollment_status es on es.enrollment_status_id = e.enrollment_status_id
+    where  e.section_id = new.section_id
+      and  es.code = 'active'
+  loop
+    perform realtime.send('{}'::jsonb, 'cutoff_changed',
+                          'attendance-user:' || v_student_user_id::text, true);
+  end loop;
+  return null;
+end;
+$function$;
+
+-- Lock down these functions' execute surface.
 revoke execute on function public.create_attendance_session(uuid, date, time, time) from public;
 revoke execute on function public.create_attendance_session(uuid, date, time, time) from anon;
 grant  execute on function public.create_attendance_session(uuid, date, time, time) to authenticated;
 revoke execute on function public.automatic_cut_off_sessions() from public;
 revoke execute on function public.automatic_cut_off_sessions() from anon;
 revoke execute on function public.automatic_cut_off_sessions() from authenticated;
+revoke execute on function public.void_section_overdue_sessions(uuid) from public;
+revoke execute on function public.void_section_overdue_sessions(uuid) from anon;
+revoke execute on function public.void_section_overdue_sessions(uuid) from authenticated;
+revoke execute on function public.set_section_daily_cutoff(uuid, time) from public;
+revoke execute on function public.set_section_daily_cutoff(uuid, time) from anon;
+grant  execute on function public.set_section_daily_cutoff(uuid, time) to authenticated;
+revoke execute on function public.notify_section_cutoff_change() from public;
+revoke execute on function public.notify_section_cutoff_change() from anon, authenticated;
 
--- Re-affirm the daily cutoff cron (idempotent by job name) where pg_cron is available.
+-- Fires only on a real change of the cutoff (the admin form always re-sends it).
+create or replace trigger trg_section_cutoff_signal
+  after update of daily_cutoff_time on public.section
+  for each row
+  when (old.daily_cutoff_time is distinct from new.daily_cutoff_time)
+  execute function public.notify_section_cutoff_change();
+
+-- notify_student_session_change: tell the student their attendance changed
+-- (Concern 2 Step 6). Sends 'session_changed' on their private
+-- `attendance-user:<uid>` channel when a session is created or its status, times
+-- or flags change: a QR/self time-in, a time-out, the cutoff void (cron or late
+-- time-out), a facilitator edit or add, a flag added or cleared. The Attendance
+-- page and the dashboard QR pop-up re-read their status from the server.
+-- Payload is student-safe only: {session_id, status}. Never flag_reasons/meta,
+-- which are staff text (CLAUDE.md, Business Rule #2). Replaces the page's
+-- postgres_changes subscription, which delivered the raw row and depended on
+-- Realtime's CDC poller (it failed at a cutoff on 2026-12-13). Broadcast-from-DB
+-- uses a separate pipeline. realtime.send() only warns on failure, so an
+-- attendance write never fails because of it. Receiving is limited to the user's
+-- own topic ("attendance signal: receive own" + the restrictive policy).
+create or replace function public.notify_student_session_change()
+returns trigger
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_student_user_id uuid;
+  v_status          text;
+begin
+  if tg_op = 'UPDATE'
+     and new.attendance_session_status_id is not distinct from old.attendance_session_status_id
+     and new.started_at   is not distinct from old.started_at
+     and new.ended_at     is not distinct from old.ended_at
+     and new.flag_reasons is not distinct from old.flag_reasons then
+    return null;  -- e.g. merge_class_into re-parenting enrollment_id: nothing the student sees
+  end if;
+
+  select e.student_user_id into v_student_user_id
+  from   enrollment e
+  where  e.enrollment_id = new.enrollment_id;
+  if v_student_user_id is null then
+    return null;
+  end if;
+
+  select st.code into v_status
+  from   attendance_session_status st
+  where  st.attendance_session_status_id = new.attendance_session_status_id;
+
+  perform realtime.send(
+    jsonb_build_object('session_id', new.attendance_session_id, 'status', v_status),
+    'session_changed',
+    'attendance-user:' || v_student_user_id::text,
+    true);
+  return null;
+end;
+$function$;
+
+revoke execute on function public.notify_student_session_change() from public;
+revoke execute on function public.notify_student_session_change() from anon, authenticated;
+
+create or replace trigger trg_attendance_session_student_signal
+  after insert or update of attendance_session_status_id, started_at, ended_at, flag_reasons
+  on public.attendance_session
+  for each row
+  execute function public.notify_student_session_change();
+
+-- pg_cron jobs (Concern 2 Step 5). Idempotent: cron.schedule() upserts by job name.
+-- * automatic-cut-off-sessions: every minute, so an open session is voided within a
+--   second of its class's daily cutoff (Business Rule #1). Cron fires at :00 and
+--   cutoffs are whole minutes. Use the 5-field syntax, not '60 seconds' (interval
+--   schedules aren't aligned to :00). An idle run costs ~5 ms (index on session
+--   status). The condition is "past the cutoff", so a missed run (DB restart) is
+--   caught by the next one.
+-- * purge-cron-run-details: pg_cron never prunes cron.job_run_details, and the
+--   per-minute job adds 1,440 rows a day. Daily at 03:30 Manila (19:30 UTC): the
+--   per-minute job's succeeded runs older than 2 days, everything else (failures,
+--   daily jobs) older than 30 days.
+-- * sync-active-term-daily: removed 2026-12-13 (Step 7b); unscheduled here if present.
+-- * revert-expired-leaders: 00:01 Manila (16:01 UTC). Ends the leader role of
+--   enrollments whose Valid Until is before today (Manila). Captured from live
+--   2026-12-13; live ran it at 08:01 Manila against the UTC date.
+create extension if not exists pg_cron with schema pg_catalog;
+
 do $$
 begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    perform cron.schedule('automatic-cut-off-sessions', '0 17 * * *', 'select public.automatic_cut_off_sessions();');
+    perform cron.schedule('automatic-cut-off-sessions', '* * * * *',
+                          'select public.automatic_cut_off_sessions();');
+    perform cron.schedule('purge-cron-run-details', '30 19 * * *', $cmd$
+      delete from cron.job_run_details d
+       where coalesce(d.end_time, d.start_time) < now() - interval '30 days'
+          or (d.status = 'succeeded'
+              and d.jobid = (select jobid from cron.job where jobname = 'automatic-cut-off-sessions')
+              and coalesce(d.end_time, d.start_time) < now() - interval '2 days');
+    $cmd$);
+    perform cron.unschedule(j.jobid) from cron.job j where j.jobname = 'sync-active-term-daily';
+    perform cron.schedule('revert-expired-leaders', '1 16 * * *', $cmd$
+      update public.enrollment
+         set is_student_leader = false,
+             leader_role_expires_at = null
+       where leader_role_expires_at is not null
+         and leader_role_expires_at < (now() at time zone 'Asia/Manila')::date;
+    $cmd$);
   end if;
 end $$;
 
+-- sync_active_term() (a live-only daily term auto-switch, captured in Step 7) was
+-- removed 2026-12-13 (Concern 2 Step 7b): it skipped the Settings close-out
+-- (Business Rule #7) and undid an early manual switch at midnight. The active
+-- term changes only in Admin → Settings.
+drop function if exists public.sync_active_term();
+
 -- ---------------------------------------------------------------------------
--- Realtime Broadcast authorization for the per-user "you've been scanned"
--- signal. recordScan() sends a private broadcast on `attendance-user:<uid>`;
--- this policy lets an authenticated user RECEIVE only on their own topic, so
--- no one can listen in on another student's scans. Sending is done with the
--- service-role key, which bypasses RLS. Idempotent.
+-- Realtime Broadcast authorization: private channels are owner-only.
+-- There are two kinds of private channel, each named after the one user who
+-- may listen on it:
+--   * `attendance-user:<uid>`: the student's signal channel.
+--     trg_attendance_session_student_signal sends "session_changed" and
+--     trg_section_cutoff_signal sends "cutoff_changed" (security-definer triggers).
+--   * `adviser:<uid>`: the facilitator's live-update channel
+--     (lib/hooks/broadcastListener.ts). The broadcast_* triggers below feed it
+--     full appeal / attendance_session / enrollment / form rows. That is staff
+--     data: flag text with device ids, IPs and other students' names.
+-- Each kind has a permissive policy that lets a user receive on their own
+-- topic. A RESTRICTIVE policy is ANDed with every permissive one and allows
+-- only the user's own topics. So no open policy, even one added by hand, can
+-- let a user listen on someone else's channel. The live DB had such a policy
+-- ("Authenticated users can receive broadcasts", using (true)), found
+-- 2026-12-13. Under the restrictive policy it does nothing, and this block
+-- drops it.
+-- A new kind of private channel needs its own receive policy AND a new line in
+-- the restrictive policy; otherwise Realtime refuses to subscribe
+-- ("Unauthorized").
+-- Messages are sent by the service role or by security-definer triggers, both
+-- of which bypass RLS. There is no INSERT policy, so clients can't send on
+-- private channels. Idempotent.
 -- ---------------------------------------------------------------------------
 do $$
 begin
   if to_regclass('realtime.messages') is not null then
+    drop policy if exists "Authenticated users can receive broadcasts" on realtime.messages;
+
     drop policy if exists "attendance signal: receive own" on realtime.messages;
     create policy "attendance signal: receive own"
       on realtime.messages
@@ -2332,6 +2632,27 @@ begin
       using (
         extension = 'broadcast'
         and topic = 'attendance-user:' || (select auth.uid())::text
+      );
+
+    drop policy if exists "adviser channel: receive own" on realtime.messages;
+    create policy "adviser channel: receive own"
+      on realtime.messages
+      for select
+      to authenticated
+      using (
+        extension = 'broadcast'
+        and topic = 'adviser:' || (select auth.uid())::text
+      );
+
+    drop policy if exists "private channels: own topic only" on realtime.messages;
+    create policy "private channels: own topic only"
+      on realtime.messages
+      as restrictive
+      for select
+      to authenticated
+      using (
+        topic = 'adviser:' || (select auth.uid())::text
+        or topic = 'attendance-user:' || (select auth.uid())::text
       );
   end if;
 end $$;
@@ -2542,6 +2863,28 @@ revoke execute on function public.broadcast_form_changes() from public;
 revoke execute on function public.broadcast_form_changes() from anon, authenticated;
 revoke execute on function public.broadcast_section_reassignment() from public;
 revoke execute on function public.broadcast_section_reassignment() from anon, authenticated;
+
+-- Trigger bindings for the functions above (existed live only until 2026-12-13).
+create or replace trigger handle_appeal_broadcast
+  after insert or update or delete on public.appeal
+  for each row execute function public.broadcast_appeal_change();
+create or replace trigger handle_attendance_session_broadcast
+  after insert or update or delete on public.attendance_session
+  for each row execute function public.broadcast_attendance_session_change();
+create or replace trigger handle_enrollment_broadcast
+  after insert or update or delete on public.enrollment
+  for each row execute function public.broadcast_enrollment_change();
+create or replace trigger handle_section_broadcast
+  after insert or update or delete on public.section
+  for each row execute function public.broadcast_section_reassignment();
+-- form_requirement_broadcast / form_submission_broadcast: in 0006 (tables are created there).
+create or replace trigger trg_enforce_max_appeal_attachments
+  before insert on public.appeal_attachment
+  for each row execute function public.enforce_max_appeal_attachments();
+
+-- Only logged-in pages call this (Requests, My Students).
+revoke execute on function public.get_section_term_range(uuid) from public, anon;
+grant  execute on function public.get_section_term_range(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- get_summary: facilitator Group Summary aggregation, grouped per

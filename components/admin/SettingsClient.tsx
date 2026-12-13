@@ -32,11 +32,13 @@ import type {
 import {
   buildUniqueSchoolYearOptions,
   formatEventTimeRange,
+  isTermPastEnd,
   resolveTermOption,
   SETTINGS_LIST_PAGE_SIZE,
   paginateSettingsList,
 } from "@/lib/admin/settings"
 import { FONT_BODY, PAGE_TITLE, TYPE } from "@/lib/admin-typography"
+import { dateKeyLabel, manilaTodayKey } from "@/lib/time/manila"
 import { ADMIN_COLORS as COLORS } from "@/lib/admin-theme"
 import AddAcademicYearModal from "./AddAcademicYearModal"
 import AdminProfilePill from "@/components/admin/AdminProfilePill"
@@ -677,6 +679,38 @@ export default function SettingsClient({
                 />
               </div>
             </div>
+
+            {isTermPastEnd(academic.schoolYearEndDate, manilaTodayKey()) ? (
+              <p
+                role="status"
+                style={{
+                  ...TYPE.caption,
+                  color: COLORS.textDark,
+                  margin: 0,
+                  display: "flex",
+                  gap: 8,
+                  alignItems: "flex-start",
+                  background: COLORS.amberBgLight,
+                  borderRadius: 10,
+                  padding: "8px 10px",
+                }}
+              >
+                <i
+                  className="ti ti-alert-triangle"
+                  style={{ fontSize: 15, color: COLORS.amber, marginTop: 1 }}
+                />
+                <span>
+                  This term ended on {dateKeyLabel(academic.schoolYearEndDate)}. When next
+                  term&apos;s rosters are ready, pick it above and save. You&apos;ll be asked to
+                  close out this term&apos;s students.
+                </span>
+              </p>
+            ) : (
+              <p style={{ ...TYPE.caption, color: COLORS.textGray, margin: 0 }}>
+                The active term changes only when you save here. Switch before importing next
+                term&apos;s rosters.
+              </p>
+            )}
 
             {academicError && (
               <p style={{ ...TYPE.caption, color: COLORS.maroon, margin: 0 }}>
