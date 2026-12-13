@@ -2410,9 +2410,9 @@ end;
 $function$;
 
 -- automatic_cut_off_sessions — the pg_cron job's entry point (job
--- 'automatic-cut-off-sessions', scheduled below). The void itself lives in
--- void_overdue_sessions() (top of this file), which the attendance RPCs also call.
--- Keeps `returns void` so the cron command and signature never change.
+-- 'automatic-cut-off-sessions', every minute, scheduled below). The void itself
+-- lives in void_overdue_sessions() (top of this file), which the attendance RPCs
+-- also call. Keeps `returns void` so the cron command and signature never change.
 create or replace function public.automatic_cut_off_sessions()
 returns void
 language plpgsql security definer
@@ -2425,7 +2425,7 @@ $function$;
 
 -- void_section_overdue_sessions — void_overdue_sessions() for every enrollment of
 -- one class (Concern 2 Step 3). Runs right after a cutoff change, so sessions the
--- new cutoff makes overdue are voided at once instead of at the next cron run.
+-- new cutoff makes overdue are voided at once instead of at the next minute's cron run.
 -- Service role only (set_section_daily_cutoff, admin updateSection). Returns the count.
 create or replace function public.void_section_overdue_sessions(p_section_id uuid)
 returns integer
@@ -2549,11 +2549,31 @@ create or replace trigger trg_section_cutoff_signal
   when (old.daily_cutoff_time is distinct from new.daily_cutoff_time)
   execute function public.notify_section_cutoff_change();
 
--- Re-affirm the daily cutoff cron (idempotent by job name) where pg_cron is available.
+-- pg_cron jobs (Concern 2 Step 5). Idempotent: cron.schedule() upserts by job name.
+-- * automatic-cut-off-sessions: every minute, so an open session is voided within a
+--   second of its class's daily cutoff (Business Rule #1). Cron fires at :00 and
+--   cutoffs are whole minutes. Use the 5-field syntax, not '60 seconds' (interval
+--   schedules aren't aligned to :00). An idle run costs ~5 ms (index on session
+--   status). The condition is "past the cutoff", so a missed run (DB restart) is
+--   caught by the next one.
+-- * purge-cron-run-details: pg_cron never prunes cron.job_run_details, and the
+--   per-minute job adds 1,440 rows a day. Daily at 03:30 Manila (19:30 UTC): the
+--   per-minute job's succeeded runs older than 2 days, everything else (failures,
+--   daily jobs) older than 30 days.
+-- Live-only jobs not captured yet (Concern 2 Step 7): sync-active-term-daily,
+-- revert-expired-leaders.
 do $$
 begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    perform cron.schedule('automatic-cut-off-sessions', '0 17 * * *', 'select public.automatic_cut_off_sessions();');
+    perform cron.schedule('automatic-cut-off-sessions', '* * * * *',
+                          'select public.automatic_cut_off_sessions();');
+    perform cron.schedule('purge-cron-run-details', '30 19 * * *', $cmd$
+      delete from cron.job_run_details d
+       where coalesce(d.end_time, d.start_time) < now() - interval '30 days'
+          or (d.status = 'succeeded'
+              and d.jobid = (select jobid from cron.job where jobname = 'automatic-cut-off-sessions')
+              and coalesce(d.end_time, d.start_time) < now() - interval '2 days');
+    $cmd$);
   end if;
 end $$;
 
