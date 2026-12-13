@@ -2,7 +2,6 @@
 
 import { randomBytes } from "crypto"
 import { headers } from "next/headers"
-import { after } from "next/server"
 import { createSupabaseServerClient } from "@/lib/supabase/server-client"
 import { createSupabaseServiceClient } from "@/lib/supabase/service-client"
 import { getActiveLeaderEnrollment } from "@/lib/auth/leader"
@@ -13,8 +12,9 @@ import { lookupId } from "@/lib/lookups"
 import { getOrCreateDeviceId } from "@/lib/attendance/device-id"
 import { isValidGeo, LOCATION_REQUIRED, type GeoInput } from "@/lib/attendance/geo-validate"
 import { toStudentFlag, type FlagReason, type StudentFlag } from "@/lib/attendance/flag-reasons"
-import { isPastCutoffToday, pastCutoffMessage, voidedNotice } from "@/lib/attendance/cutoff"
-import { cutoffInstant } from "@/lib/attendance/cutoff-preview"
+import { cutoffHmFromVoidReason, isPastCutoffToday, pastCutoffMessage, voidedNotice } from "@/lib/attendance/cutoff"
+import { cutoffInstant, isOverdueUnder } from "@/lib/attendance/cutoff-preview"
+import { manilaDayStart, manilaTodayKey } from "@/lib/time/manila"
 import { formatSectionCutoffTime } from "@/lib/shared/cutoff-time"
 
 // ---------------------------------------------------------------------------
@@ -48,6 +48,8 @@ export type ScanErrorCode =
 
 type SelfOk = { ok: true; result: AttendanceResult; flags: StudentFlag[] }
 export type SelfActionError = { ok: false; error: string; code?: "location_required" | "past_cutoff" }
+/** Today's latest session, when the system voided it at the cutoff (Attendance page notice). */
+export type VoidedToday = { sessionId: string; cutoffAt: string; requestPending: boolean }
 /** A time-out after the cutoff: the session was voided instead (Business Rule #1). */
 export type TimeOutVoided = { ok: false; code: "voided"; error: string; sessionId: string; cutoffAt: string }
 
@@ -342,19 +344,6 @@ export async function recordScan(
     student_user_id: string
   }
 
-  // Post-response: don't make the scanner wait on the realtime broadcast.
-  after(async () => {
-    try {
-      const channel = service.channel(`attendance-user:${row.student_user_id}`, {
-        config: { private: true },
-      })
-      await channel.httpSend("scanned", { event_type: row.event_type })
-      await service.removeChannel(channel)
-    } catch (e) {
-      console.warn("[recordScan] realtime broadcast failed", e)
-    }
-  })
-
   return {
     ok: true,
     result: {
@@ -368,8 +357,9 @@ export async function recordScan(
 
 // ---------------------------------------------------------------------------
 // getMyOpenSession
-// Returns the caller's current open attendance session (if any).
-// Used by student time-out UI and leader self time-in/out toggle.
+// Returns the caller's current open attendance session (if any), voiding it first
+// when today's cutoff has passed. With no open session, also reports a session the
+// system voided today. Used by the Attendance page and the dashboard QR pop-up.
 // ---------------------------------------------------------------------------
 export async function getMyOpenSession(): Promise<
   | {
@@ -378,6 +368,7 @@ export async function getMyOpenSession(): Promise<
       /** Today's class cutoff "HH:MM" (null without an enrollment) and the server's clock. */
       cutoff: string | null
       serverNow: string
+      voidedToday: VoidedToday | null
     }
   | { ok: false; error: string }
 > {
@@ -389,18 +380,23 @@ export async function getMyOpenSession(): Promise<
 
   const enrollment = await resolveActiveStudentEnrollment(service, user.id)
   const cutoff = todayCutoff(enrollment)
-  if (!enrollment) return { ok: true, session: null, cutoff, serverNow: new Date().toISOString() }
+  if (!enrollment) {
+    return { ok: true, session: null, cutoff, serverNow: new Date().toISOString(), voidedToday: null }
+  }
 
   const openStatusId = await lookupId("attendance_session_status", "open")
 
-  const { data, error } = await service
-    .from("attendance_session")
-    .select("attendance_session_id, started_at, flag_reasons")
-    .eq("enrollment_id", enrollment.enrollmentId)
-    .eq("attendance_session_status_id", openStatusId)
-    .order("started_at", { ascending: false })
-    .limit(1)
-    .maybeSingle()
+  let { data, error } = await readOpenSession(service, enrollment.enrollmentId, openStatusId)
+
+  // Void-first (Business Rule #1): an open session past its cutoff is voided here,
+  // so the page's re-check at the cutoff never waits on the per-minute cron.
+  if (!error && data && cutoff && isOverdueUnder(data.started_at, cutoff)) {
+    const { error: voidError } = await service.rpc("void_overdue_sessions", {
+      p_enrollment_id: enrollment.enrollmentId,
+    })
+    if (voidError) console.error("[getMyOpenSession] void_overdue_sessions failed", voidError)
+    ;({ data, error } = await readOpenSession(service, enrollment.enrollmentId, openStatusId))
+  }
 
   if (error) {
     console.error("[getMyOpenSession] query failed", error)
@@ -408,12 +404,21 @@ export async function getMyOpenSession(): Promise<
   }
 
   const serverNow = new Date().toISOString()
-  if (!data) return { ok: true, session: null, cutoff, serverNow }
+  if (!data) {
+    return {
+      ok: true,
+      session: null,
+      cutoff,
+      serverNow,
+      voidedToday: await readVoidedToday(service, enrollment.enrollmentId, cutoff),
+    }
+  }
 
   return {
     ok: true,
     cutoff,
     serverNow,
+    voidedToday: null,
     session: {
       sessionId: data.attendance_session_id,
       startedAt: data.started_at,
@@ -425,18 +430,72 @@ export async function getMyOpenSession(): Promise<
   }
 }
 
-// Today's cutoff window, for the dashboard's Generate QR pop-up.
-export async function getAttendanceWindow(): Promise<
-  { ok: true; cutoff: string | null; serverNow: string } | { ok: false; error: string }
-> {
-  const supabase = await createSupabaseServerClient()
-  const service = createSupabaseServiceClient()
+function readOpenSession(
+  service: ReturnType<typeof createSupabaseServiceClient>,
+  enrollmentId: string,
+  openStatusId: string
+) {
+  return service
+    .from("attendance_session")
+    .select("attendance_session_id, started_at, flag_reasons")
+    .eq("enrollment_id", enrollmentId)
+    .eq("attendance_session_status_id", openStatusId)
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle()
+}
 
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { ok: false, error: "Not authenticated" }
+// Today's latest session, if the system voided it at the cutoff. Both the cron and a
+// late time-out write a 'void'/'system_auto' event; a facilitator's void doesn't.
+// The cutoff comes from the void reason, because the class cutoff may have changed since.
+async function readVoidedToday(
+  service: ReturnType<typeof createSupabaseServiceClient>,
+  enrollmentId: string,
+  cutoff: string | null
+): Promise<VoidedToday | null> {
+  const { data, error } = await service
+    .from("attendance_session")
+    .select(
+      `attendance_session_id, started_at, void_reason,
+       status:attendance_session_status_id ( code ),
+       attendance_event ( type:attendance_event_type_id ( code ), source:attendance_event_source_id ( code ) ),
+       appeal ( status:appeal_status_id ( code ) )`
+    )
+    .eq("enrollment_id", enrollmentId)
+    .gte("started_at", manilaDayStart(manilaTodayKey()))
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error) {
+    console.error("[readVoidedToday] query failed", error)
+    return null
+  }
 
-  const enrollment = await resolveActiveStudentEnrollment(service, user.id)
-  return { ok: true, cutoff: todayCutoff(enrollment), serverNow: new Date().toISOString() }
+  const row = data as unknown as {
+    attendance_session_id: string
+    started_at: string
+    void_reason: string | null
+    status: { code: string } | null
+    attendance_event: { type: { code: string } | null; source: { code: string } | null }[] | null
+    appeal: { status: { code: string } | null }[] | null
+  } | null
+  if (!row || row.status?.code !== "voided") return null
+  const systemVoid = (row.attendance_event ?? []).some(
+    (e) => e.type?.code === "void" && e.source?.code === "system_auto"
+  )
+  if (!systemVoid) return null
+
+  const hm = cutoffHmFromVoidReason(row.void_reason) ?? cutoff
+  const cutoffAt = hm ? cutoffInstant(row.started_at, hm) : null
+  if (!cutoffAt) return null
+
+  return {
+    sessionId: row.attendance_session_id,
+    cutoffAt,
+    requestPending: (row.appeal ?? []).some(
+      (a) => a.status?.code === "pending" || a.status?.code === "under_review"
+    ),
+  }
 }
 
 // ---------------------------------------------------------------------------

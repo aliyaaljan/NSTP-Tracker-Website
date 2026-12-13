@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react"
 import type { SupabaseClient } from "@supabase/supabase-js"
+import { subscribePrivateChannel } from "@/lib/realtime/private-channel"
 
 type BroadcastPayload = {
   operation: "INSERT" | "UPDATE" | "DELETE"
@@ -14,14 +15,19 @@ type UseAdviserBroadcastOptions = {
   onChange: (payload: BroadcastPayload) => void
   debounceMs?: number
   tables?: string[] 
+  /** Refetch after a dropped or rebuilt channel: missed events are never replayed. */
+  onResync?: () => void
 }
 
 export function useAdviserBroadcast(
   supabase: SupabaseClient,
-  { adviserUserId, onChange, debounceMs = 400, tables  }: UseAdviserBroadcastOptions
+  { adviserUserId, onChange, debounceMs = 400, tables, onResync }: UseAdviserBroadcastOptions
 ) {
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
+
+  const onResyncRef = useRef(onResync)
+  onResyncRef.current = onResync
 
   const tablesRef = useRef(tables)
   tablesRef.current = tables
@@ -29,7 +35,7 @@ export function useAdviserBroadcast(
   useEffect(() => {
     if (!adviserUserId) return
 
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
     let queuedPayloads: BroadcastPayload[] = []
 
     const flush = () => {
@@ -38,29 +44,25 @@ export function useAdviserBroadcast(
       payloads.forEach((p) => onChangeRef.current(p))
     }
 
-    const handleEvent = (msg: { payload: BroadcastPayload }) => {
-      if (tablesRef.current && !tablesRef.current.includes(msg.payload.table)) return
-      queuedPayloads.push(msg.payload)
-      clearTimeout(timer)
-      timer = setTimeout(flush, debounceMs)
-    }
-
-    let channel: ReturnType<typeof supabase.channel>
-
-    ;(async () => {
-      await supabase.realtime.setAuth() // required before subscribing to a private channel
-
-      channel = supabase
-        .channel(`adviser:${adviserUserId}`, { config: { private: true } })
-        .on("broadcast", { event: "INSERT" }, handleEvent)
-        .on("broadcast", { event: "UPDATE" }, handleEvent)
-        .on("broadcast", { event: "DELETE" }, handleEvent)
-        .subscribe()
-    })()
+    const stop = subscribePrivateChannel(supabase, {
+      topic: `adviser:${adviserUserId}`,
+      events: ["INSERT", "UPDATE", "DELETE"],
+      onMessage: (_event, payload) => {
+        const p = payload as BroadcastPayload
+        if (tablesRef.current && !tablesRef.current.includes(p.table)) return
+        queuedPayloads.push(p)
+        clearTimeout(timer)
+        timer = setTimeout(flush, debounceMs)
+      },
+      // The page already fetched on mount; only a drop or rebuild can have missed events.
+      onResync: (reason) => {
+        if (reason === "rejoined") onResyncRef.current?.()
+      },
+    })
 
     return () => {
       clearTimeout(timer)
-      if (channel) supabase.removeChannel(channel)
+      stop()
     }
   }, [supabase, adviserUserId, debounceMs])
 }

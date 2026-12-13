@@ -1156,6 +1156,11 @@ function MyStudentsContent() {
 
   useAdviserBroadcast(supabase, {
     adviserUserId: userId,
+    onResync: () => {
+      if (!userId) return
+      refreshRequests()
+      Promise.all([fetchStudents(userId), fetchStatsAndSections(userId)])
+    },
     onChange: (payload) => {
       if (!userId) return
       if (payload.table === "appeal") {

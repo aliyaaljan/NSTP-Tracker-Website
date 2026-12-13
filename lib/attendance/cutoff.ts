@@ -50,3 +50,29 @@ export function voidedNotice(cutoffAt: string): { title: string; body: string } 
     body: "Forgot to time out? Request an hour adjustment with your real time-out.",
   }
 }
+
+// The cutoff a system void's reason names, as "HH:MM": the twin of
+// to_char(…, 'FMHH12:MI AM') in void_overdue_sessions. The class cutoff may have
+// changed since, so the notice reads it from the reason. Null for other reasons.
+export function cutoffHmFromVoidReason(reason: string | null | undefined): string | null {
+  const m = reason?.match(/before the (\d{1,2}):(\d{2}) ([AP]M) daily cutoff/)
+  if (!m) return null
+  const hour = (Number(m[1]) % 12) + (m[3] === "PM" ? 12 : 0)
+  return `${String(hour).padStart(2, "0")}:${m[2]}`
+}
+
+/** "time out before 11:59 PM" (non-breaking space in the time). cutoffAt = an ISO instant. */
+export function timeOutBeforeText(cutoffAt: string): string {
+  return `time out before ${nbsp(manilaClock(cutoffAt))}`
+}
+
+const CUTOFF_RECHECK_GRACE_MS = 1_500
+const OVERDUE_RECHECK_MS = 5_000
+
+/** How long until the Attendance page should re-read an open session's status. */
+export function cutoffRecheckDelay(cutoffAt: string, serverNowMs: number): number {
+  const left = Date.parse(cutoffAt) - serverNowMs
+  return left > 0 ? left + CUTOFF_RECHECK_GRACE_MS : OVERDUE_RECHECK_MS
+}
+
+export const VOID_REQUEST_SENT = "Request sent — your facilitator will review it."

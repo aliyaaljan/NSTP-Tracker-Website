@@ -215,6 +215,9 @@ export default function DashboardPage() {
   useAdviserBroadcast(supabase, {
     adviserUserId: userId,
     tables: ["appeal", "attendance_session", "enrollment"],
+    onResync: () => {
+      if (userId) fetchDashboardBundle(userId)
+    },
     onChange: (payload) => {
       if (!userId) return
 

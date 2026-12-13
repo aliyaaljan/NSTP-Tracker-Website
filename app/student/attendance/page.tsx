@@ -11,14 +11,11 @@ import AttendanceSessionCard from "@/components/shared/AttendanceSessionCard"
 import { FlagHeadsUp } from "@/components/shared/attendance/SessionFlags"
 import type { StudentFlag } from "@/lib/attendance/flag-reasons"
 import { generateQrToken, getMyOpenSession, recordStudentTimeOut, recordLeaderTimeIn, recordLeaderTimeOut } from "@/lib/attendance/qr-actions"
-import type { QrDisplayInfo } from "@/lib/attendance/qr-actions"
+import type { QrDisplayInfo, VoidedToday } from "@/lib/attendance/qr-actions"
 import { callWithLocation, captureGeo, geoErrorMessage } from "@/lib/attendance/geo-client"
-import { CLOSED_TITLE, closedDetail, isPastCutoffToday } from "@/lib/attendance/cutoff"
+import { CLOSED_TITLE, closedDetail, cutoffRecheckDelay, isPastCutoffToday, timeOutBeforeText } from "@/lib/attendance/cutoff"
 import VoidedAtCutoffNotice from "@/components/student/VoidedAtCutoffNotice"
-import {
-  subscribeToAttendanceSignal,
-  subscribeToAttendanceSessions,
-} from "@/lib/attendance/realtime"
+import { subscribeToAttendanceSignal } from "@/lib/attendance/realtime"
 import { playSuccessSound, primeAudio } from "@/lib/attendance/sounds"
 import { getStudentDashboard } from "@/lib/student/dashboard-actions"
 import { manilaClock, manilaDate, manilaDateKey, manilaDateTime, manilaTime } from "@/lib/time/manila"
@@ -54,6 +51,8 @@ const C = {
 }
 
 const COLLAPSED_W = 88
+// One retry after a failed status check while online; offline waits for "online".
+const STATUS_RETRY_MS = 5_000
 const RAIL_MARGIN = 16
 
 function useIsMobile() {
@@ -123,8 +122,8 @@ export default function QRGenerationPage() {
   const [cutoff, setCutoff] = useState<string | null>(null) // today's class cutoff "HH:MM"
   const [clockOffset, setClockOffset] = useState(0) // server − device clock, ms
   const [sessionCutoffAt, setSessionCutoffAt] = useState<string | null>(null)
-  // Set when a late time-out voids the session (not named voidedNotice: that's the wording helper).
-  const [voidNotice, setVoidNotice] = useState<{ sessionId: string; cutoffAt: string } | null>(null)
+  // Today's session the system voided at the cutoff (not named voidedNotice: that's the wording helper).
+  const [voidNotice, setVoidNotice] = useState<VoidedToday | null>(null)
   const [qrErrorClosed, setQrErrorClosed] = useState(false) // the server said past_cutoff
   const closedRef = useRef(false)
   const [timeoutPending, setTimeoutPending] = useState(false)
@@ -139,6 +138,8 @@ export default function QRGenerationPage() {
   const initialLoadedRef = useRef(false)
   const timedInTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const loadSeqRef = useRef(0)
+  const statusRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const loadStatusRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
     displayRef.current = display
@@ -187,11 +188,28 @@ export default function QRGenerationPage() {
 
   const loadSessionStatus = useCallback(async () => {
     const seq = ++loadSeqRef.current
-    const res = await getMyOpenSession()
+    const retryLater = () => {
+      // Offline: the "online" listener re-checks. Online: one retry 5 s later (a server hiccup).
+      if (statusRetryRef.current || (typeof navigator !== "undefined" && !navigator.onLine)) return
+      statusRetryRef.current = setTimeout(() => {
+        statusRetryRef.current = null
+        void loadStatusRef.current()
+      }, STATUS_RETRY_MS)
+    }
+
+    let res: Awaited<ReturnType<typeof getMyOpenSession>>
+    try {
+      res = await getMyOpenSession()
+    } catch (e) {
+      console.warn("[attendance] status check failed", e)
+      if (seq === loadSeqRef.current) retryLater()
+      return
+    }
     if (seq !== loadSeqRef.current) return
 
     if (!res.ok) {
       initialLoadedRef.current = true
+      retryLater()
       return
     }
     const nowOpen = !!res.session
@@ -209,6 +227,7 @@ export default function QRGenerationPage() {
       timedInTimerRef.current = setTimeout(() => setJustTimedIn(false), 5000)
     }
 
+    setVoidNotice(nowOpen ? null : res.voidedToday)
     prevOpenRef.current = nowOpen
     setHasOpenSession(nowOpen)
     setSessionStartedAt(res.session?.startedAt ?? null)
@@ -216,6 +235,7 @@ export default function QRGenerationPage() {
     setOpenFlags(res.session?.flags ?? [])
     initialLoadedRef.current = true
   }, [])
+  loadStatusRef.current = loadSessionStatus
 
   useEffect(() => {
     loadSessionStatus()
@@ -232,21 +252,35 @@ export default function QRGenerationPage() {
   }, [])
 
   useEffect(() => {
-    const unsubscribeSignal = subscribeToAttendanceSignal(() => loadSessionStatus())
-    const unsubscribeChanges = subscribeToAttendanceSessions(() => loadSessionStatus())
+    // One private channel: session_changed + cutoff_changed, plus a re-read after every (re)join.
+    const unsubscribe = subscribeToAttendanceSignal(() => loadSessionStatus())
     const reconcile = () => {
       if (!document.hidden) loadSessionStatus()
     }
     window.addEventListener("focus", reconcile)
+    window.addEventListener("online", reconcile) // back from offline: missed signals are never replayed
     document.addEventListener("visibilitychange", reconcile)
     return () => {
-      unsubscribeSignal()
-      unsubscribeChanges()
+      unsubscribe()
       window.removeEventListener("focus", reconcile)
+      window.removeEventListener("online", reconcile)
       document.removeEventListener("visibilitychange", reconcile)
       if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
+      if (statusRetryRef.current) clearTimeout(statusRetryRef.current)
+      statusRetryRef.current = null
     }
   }, [loadSessionStatus])
+
+  // Re-check at the open session's cutoff, without relying on Realtime:
+  // getMyOpenSession voids an overdue session itself.
+  useEffect(() => {
+    if (!hasOpenSession || !sessionCutoffAt) return
+    const id = setTimeout(
+      () => loadSessionStatus(),
+      cutoffRecheckDelay(sessionCutoffAt, Date.now() + clockOffset)
+    )
+    return () => clearTimeout(id)
+  }, [hasOpenSession, sessionCutoffAt, clockOffset, loadSessionStatus])
 
   useEffect(() => {
     if (typeof navigator !== "undefined" && navigator.permissions) {
@@ -392,7 +426,7 @@ export default function QRGenerationPage() {
     setJustTimedOut(null)
     setTimeoutFeedback(undefined)
     if (timedInTimerRef.current) clearTimeout(timedInTimerRef.current)
-    setVoidNotice({ sessionId, cutoffAt })
+    setVoidNotice({ sessionId, cutoffAt, requestPending: false })
   }
 
   // Derived from the once-a-second clock, corrected to the server's.
@@ -500,7 +534,9 @@ export default function QRGenerationPage() {
     : 0
 
   const sessionHelperText = hasOpenSession && sessionStartedAt
-    ? `since ${manilaClock(sessionStartedAt)}`
+    ? sessionCutoffAt
+      ? `since ${manilaClock(sessionStartedAt)} · ${timeOutBeforeText(sessionCutoffAt)}`
+      : `since ${manilaClock(sessionStartedAt)}`
     : !hasOpenSession
       ? isStudentLeader
         ? "Time in to start your attendance session"
@@ -1234,6 +1270,7 @@ export default function QRGenerationPage() {
             <VoidedAtCutoffNotice
               sessionId={voidNotice.sessionId}
               cutoffAt={voidNotice.cutoffAt}
+              requestPending={voidNotice.requestPending}
               isSmallMobile={isSmallMobile}
             />
           )}

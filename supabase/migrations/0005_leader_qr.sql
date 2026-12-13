@@ -2307,21 +2307,22 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- Realtime: broadcast attendance_session row changes so the student QR page
--- (and, later, an adviser live-arrival dashboard) can react instantly.
--- RLS still applies to Realtime: each subscriber receives only the rows it may
--- read under attendance_session_read (own enrollment / advised section / admin).
--- Idempotent so re-running the migration is safe.
+-- Realtime: attendance_session is NOT in the supabase_realtime publication
+-- (Concern 2 Step 6, decided 2026-12-13). Students get the minimal
+-- 'session_changed' signal (trg_attendance_session_student_signal); facilitators
+-- get trigger broadcasts on adviser:<uid> (broadcast_attendance_session_change).
+-- postgres_changes on this table would send each student their raw rows,
+-- staff-only flag text included. Idempotent.
 -- ---------------------------------------------------------------------------
 do $$
 begin
-  if not exists (
+  if exists (
     select 1 from pg_publication_tables
     where pubname = 'supabase_realtime'
       and schemaname = 'public'
       and tablename = 'attendance_session'
   ) then
-    alter publication supabase_realtime add table public.attendance_session;
+    alter publication supabase_realtime drop table public.attendance_session;
   end if;
 end $$;
 
@@ -2549,6 +2550,65 @@ create or replace trigger trg_section_cutoff_signal
   when (old.daily_cutoff_time is distinct from new.daily_cutoff_time)
   execute function public.notify_section_cutoff_change();
 
+-- notify_student_session_change: tell the student their attendance changed
+-- (Concern 2 Step 6). Sends 'session_changed' on their private
+-- `attendance-user:<uid>` channel when a session is created or its status, times
+-- or flags change: a QR/self time-in, a time-out, the cutoff void (cron or late
+-- time-out), a facilitator edit or add, a flag added or cleared. The Attendance
+-- page and the dashboard QR pop-up re-read their status from the server.
+-- Payload is student-safe only: {session_id, status}. Never flag_reasons/meta,
+-- which are staff text (CLAUDE.md, Business Rule #2). Replaces the page's
+-- postgres_changes subscription, which delivered the raw row and depended on
+-- Realtime's CDC poller (it failed at a cutoff on 2026-12-13). Broadcast-from-DB
+-- uses a separate pipeline. realtime.send() only warns on failure, so an
+-- attendance write never fails because of it. Receiving is limited to the user's
+-- own topic ("attendance signal: receive own" + the restrictive policy).
+create or replace function public.notify_student_session_change()
+returns trigger
+language plpgsql security definer
+set search_path = public, pg_temp
+as $function$
+declare
+  v_student_user_id uuid;
+  v_status          text;
+begin
+  if tg_op = 'UPDATE'
+     and new.attendance_session_status_id is not distinct from old.attendance_session_status_id
+     and new.started_at   is not distinct from old.started_at
+     and new.ended_at     is not distinct from old.ended_at
+     and new.flag_reasons is not distinct from old.flag_reasons then
+    return null;  -- e.g. merge_class_into re-parenting enrollment_id: nothing the student sees
+  end if;
+
+  select e.student_user_id into v_student_user_id
+  from   enrollment e
+  where  e.enrollment_id = new.enrollment_id;
+  if v_student_user_id is null then
+    return null;
+  end if;
+
+  select st.code into v_status
+  from   attendance_session_status st
+  where  st.attendance_session_status_id = new.attendance_session_status_id;
+
+  perform realtime.send(
+    jsonb_build_object('session_id', new.attendance_session_id, 'status', v_status),
+    'session_changed',
+    'attendance-user:' || v_student_user_id::text,
+    true);
+  return null;
+end;
+$function$;
+
+revoke execute on function public.notify_student_session_change() from public;
+revoke execute on function public.notify_student_session_change() from anon, authenticated;
+
+create or replace trigger trg_attendance_session_student_signal
+  after insert or update of attendance_session_status_id, started_at, ended_at, flag_reasons
+  on public.attendance_session
+  for each row
+  execute function public.notify_student_session_change();
+
 -- pg_cron jobs (Concern 2 Step 5). Idempotent: cron.schedule() upserts by job name.
 -- * automatic-cut-off-sessions: every minute, so an open session is voided within a
 --   second of its class's daily cutoff (Business Rule #1). Cron fires at :00 and
@@ -2581,9 +2641,9 @@ end $$;
 -- Realtime Broadcast authorization: private channels are owner-only.
 -- There are two kinds of private channel, each named after the one user who
 -- may listen on it:
---   * `attendance-user:<uid>`: the student's signal channel. recordScan()
---     sends "scanned" (service role) and trg_section_cutoff_signal sends
---     "cutoff_changed".
+--   * `attendance-user:<uid>`: the student's signal channel.
+--     trg_attendance_session_student_signal sends "session_changed" and
+--     trg_section_cutoff_signal sends "cutoff_changed" (security-definer triggers).
 --   * `adviser:<uid>`: the facilitator's live-update channel
 --     (lib/hooks/broadcastListener.ts). The broadcast_* triggers below feed it
 --     full appeal / attendance_session / enrollment / form rows. That is staff
